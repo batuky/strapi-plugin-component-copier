@@ -1,4 +1,4 @@
-import type { AttributeSchema, SlotKind } from '@strapi-plugin-component-copier/core';
+import type { AttributeSchema, ExternalRef, SlotKind } from '@strapi-plugin-component-copier/core';
 
 export interface StrapiV4ModelDefinition {
   uid: string;
@@ -93,4 +93,11 @@ export interface CopyComponentRequestBody {
   index?: number;
   locale?: string | null;
   sourceOrigin: string;
+}
+
+export interface ResolveReferencesRequestBody {
+  targetModelUid: string;
+  sourceLocale?: string | null;
+  targetLocale?: string | null;
+  externalRefs: ExternalRef[];
 }

@@ -7,6 +7,11 @@ import {
   type SlotKind,
 } from '@strapi-plugin-component-copier/core';
 import { buildSchemaRegistryFromStrapi } from '../schema';
+import {
+  resolveExternalReferences,
+  type ResolveServiceParams,
+  type ResolveServiceResult,
+} from './resolve';
 import type {
   CopyComponentRequestBody,
   StrapiV4Instance,
@@ -31,6 +36,7 @@ export interface CopyServiceParams extends CopyComponentRequestBody {
 
 export interface CopierService {
   copyComponent: (params: CopyServiceParams) => Promise<CopyServiceResult>;
+  resolveReferences: (params: ResolveServiceParams) => Promise<ResolveServiceResult>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -266,5 +272,9 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       item,
       warnings,
     };
+  },
+
+  async resolveReferences(params: ResolveServiceParams): Promise<ResolveServiceResult> {
+    return resolveExternalReferences(strapi, params);
   },
 });

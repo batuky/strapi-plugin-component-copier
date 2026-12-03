@@ -5,6 +5,7 @@ import type {
   StrapiV4Instance,
   StrapiV4KoaContext,
 } from '../types';
+import { createResolveControllerAction } from './resolve';
 
 const VALID_SLOT_KINDS = new Set<SlotKind>(['single', 'repeatable', 'dynamiczone']);
 
@@ -106,4 +107,6 @@ export default ({ strapi }: { strapi: StrapiV4Instance }) => ({
       warnings: result.warnings,
     };
   },
+
+  resolve: createResolveControllerAction(strapi),
 });

@@ -6,6 +6,7 @@
   "panel.pasteButton": "Yapıştır / Pano…",
   "panel.copyDisabledTooltip": "Bileşen kopyalamadan önce bu kaydı kaydedin.",
   "panel.dirtyHint": "Kaydedilmemiş değişiklikler var — Kopyalama veritabanındaki son kaydedilmiş sürümü okur.",
+  "panel.pasteWarningsTitle": "{count} uyarı ile yapıştırıldı",
 
   "copyModal.title": "Bileşen Kopyala",
   "copyModal.dirtyWarningTitle": "Kaydedilmemiş değişiklikler algılandı",
@@ -33,10 +34,14 @@
   "pasteModal.pasteAction": "Bileşeni Yapıştır",
   "pasteModal.pasting": "Yapıştırılıyor…",
   "pasteModal.close": "Kapat",
+  "pasteModal.crossOriginWarningTitle": "Farklı ortamdan pano öğesi algılandı",
+  "pasteModal.crossOriginWarningBody": "{sourceOrigin} ortamından kopyalandı (mevcut site: {currentOrigin}). ID çakışmalarını önlemek için {mediaCount} Medya Öğesi ve {relationCount} İlişki Hedefi referansı otomatik olarak temizlenecek, diğer tüm içerik korunacaktır.",
+  "pasteModal.crossOriginWarningNoRefsBody": "{sourceOrigin} ortamından kopyalandı (mevcut site: {currentOrigin}). Tüm metin ve iç içe bileşen içerikleri yerel olarak yapıştırılacaktır.",
 
   "notifications.copySuccess": "\"{label}\" ({uid}) pano geçmişine kopyalandı.",
   "notifications.copyWarnings": "{count} uyarı ile kopyalandı: {summary}",
   "notifications.copyError": "Bileşen kopyalanamadı: {error}",
   "notifications.pasteSuccess": "\"{label}\" bileşeni \"{slot}\" form durumuna yapıştırıldı. Kaydetmeyi unutmayın.",
+  "notifications.pasteSuccessWithWarnings": "\"{label}\" bileşeni \"{slot}\" alanına {count} uyarı ile yapıştırıldı: {summary}",
   "notifications.pasteError": "Bileşen yapıştırılamadı: {error}"
 }

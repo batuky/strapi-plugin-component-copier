@@ -6,6 +6,7 @@
   "panel.pasteButton": "Paste / Clipboard…",
   "panel.copyDisabledTooltip": "Save this entry before copying components from it.",
   "panel.dirtyHint": "Unsaved edits detected — Copy reads the last persisted database version.",
+  "panel.pasteWarningsTitle": "Pasted with {count, plural, one {# warning} other {# warnings}}",
 
   "copyModal.title": "Copy Component",
   "copyModal.dirtyWarningTitle": "Unsaved changes detected",
@@ -33,10 +34,14 @@
   "pasteModal.pasteAction": "Paste Component",
   "pasteModal.pasting": "Pasting…",
   "pasteModal.close": "Close",
+  "pasteModal.crossOriginWarningTitle": "Cross-origin Clipboard Item detected",
+  "pasteModal.crossOriginWarningBody": "Copied from {sourceOrigin} (current site: {currentOrigin}). To prevent ID collisions, {mediaCount} Media Asset and {relationCount} Relation Target reference(s) will be cleared automatically while all other content stays intact.",
+  "pasteModal.crossOriginWarningNoRefsBody": "Copied from {sourceOrigin} (current site: {currentOrigin}). All scalar and nested component content will be pasted locally.",
 
   "notifications.copySuccess": "Copied \"{label}\" ({uid}) to Clipboard History.",
   "notifications.copyWarnings": "Copied with {count} warning(s): {summary}",
   "notifications.copyError": "Failed to copy component: {error}",
   "notifications.pasteSuccess": "Pasted \"{label}\" into \"{slot}\" form state. Remember to Save.",
+  "notifications.pasteSuccessWithWarnings": "Pasted \"{label}\" into \"{slot}\" with {count} warning(s): {summary}",
   "notifications.pasteError": "Unable to paste component: {error}"
 }

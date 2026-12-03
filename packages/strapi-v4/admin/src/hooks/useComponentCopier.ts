@@ -20,6 +20,7 @@ import {
   type PasteOverrides,
   type PasteOutcome,
   type PastePlacement,
+  type ResolveResponse,
   type SlotCompatibilityResult,
   type SlotKind,
   type StorageAdapter,
@@ -27,6 +28,11 @@ import {
 import { PLUGIN_ID } from '../pluginId';
 import enMessages from '../translations/en.json';
 import { isDeepEqual } from '../utils/dirty';
+import {
+  extractComponentMetadatas,
+  getCrossOriginPreviewInfo,
+  type CrossOriginPreviewInfo,
+} from '../utils/external-refs';
 import { formatComponentForV4Form } from '../utils/form-state';
 import { buildSchemaRegistryFromLayout } from '../utils/schema';
 import { getTrad } from '../utils/trad';
@@ -53,6 +59,7 @@ export interface UseComponentCopierResult {
   dynamicZoneBlocks: CopyableSlotBlock[];
   filteredDynamicZoneBlocks: CopyableSlotBlock[];
   selectedClip: ClipboardItemV1 | null;
+  crossOriginPreview: CrossOriginPreviewInfo | null;
   compatibleSlots: SlotCompatibilityResult[];
   targetSlotItems: CopyableSlotBlock[];
   openCopyModal: () => void;
@@ -135,6 +142,11 @@ export function useComponentCopier(): UseComponentCopierResult {
     [layout, allLayoutData],
   );
 
+  const componentMetadatas = useMemo(
+    () => extractComponentMetadatas(allLayoutData?.components),
+    [allLayoutData?.components],
+  );
+
   const isDirty = useMemo(
     () => !isCreatingEntry && !isDeepEqual(modifiedData, initialData),
     [isCreatingEntry, modifiedData, initialData],
@@ -161,6 +173,7 @@ export function useComponentCopier(): UseComponentCopierResult {
     entryId,
     targetSchema,
     registry,
+    componentMetadatas,
     isCreatingEntry,
     isDirty,
     currentLocale,
@@ -176,6 +189,7 @@ export function useComponentCopier(): UseComponentCopierResult {
     entryId,
     targetSchema,
     registry,
+    componentMetadatas,
     isCreatingEntry,
     isDirty,
     currentLocale,
@@ -186,16 +200,16 @@ export function useComponentCopier(): UseComponentCopierResult {
     post,
   };
 
+  const currentOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost';
+
   const controllerRef = useRef<CopierController | null>(null);
   if (!controllerRef.current) {
     const historyStore = createClipboardHistoryStore({
       storage: createSafeBrowserStorage(),
     });
-
-    const currentOrigin =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'http://localhost';
 
     const transport: CopierTransport = {
       async copyComponent(request) {
@@ -211,9 +225,15 @@ export function useComponentCopier(): UseComponentCopierResult {
         });
         return response.data;
       },
-      async resolveReferences() {
-        // Server /resolve endpoint for External References is delivered in issue #6.
-        return { resolvedRefs: [], warnings: [] };
+      async resolveReferences(request) {
+        const cur = latestRef.current;
+        const response = await cur.post<ResolveResponse>(`/${PLUGIN_ID}/resolve`, {
+          targetModelUid: request.targetModelUid,
+          sourceLocale: request.sourceLocale,
+          targetLocale: request.targetLocale,
+          externalRefs: request.externalRefs,
+        });
+        return response.data;
       },
     };
 
@@ -233,13 +253,15 @@ export function useComponentCopier(): UseComponentCopierResult {
         };
       },
       transport,
-      formatComponentForForm: ({ componentUid, slotName, slotKind, data }) => {
+      formatComponentForForm: ({ componentUid, slotName, slotKind, data, resolvedRefs }) => {
         const cur = latestRef.current;
         return formatComponentForV4Form({
           registry: cur.registry,
           componentUid,
           slotKind,
           data,
+          resolvedRefs,
+          componentMetadatas: cur.componentMetadatas,
           modifiedSlotValue: cur.modifiedData?.[slotName],
           initialSlotValue: cur.initialData?.[slotName],
         });
@@ -328,6 +350,11 @@ export function useComponentCopier(): UseComponentCopierResult {
     return state.history.find((c) => c.clipId === state.selectedClipId) ?? state.history[0] ?? null;
   }, [state.history, state.selectedClipId]);
 
+  const crossOriginPreview = useMemo(
+    () => getCrossOriginPreviewInfo(selectedClip, currentOrigin),
+    [selectedClip, currentOrigin],
+  );
+
   const compatibleSlots = useMemo(() => {
     if (!selectedClip) {
       return [];
@@ -410,19 +437,37 @@ export function useComponentCopier(): UseComponentCopierResult {
   const handlePasteResult = useCallback(
     (outcome: PasteOutcome, clipLabel?: string): PasteOutcome => {
       if (outcome.ok) {
-        toggleNotification({
-          type: 'success',
-          message: formatMessage(
-            {
-              id: getTrad('notifications.pasteSuccess'),
-              defaultMessage: enMessages['notifications.pasteSuccess'],
-            },
-            {
-              label: clipLabel ?? outcome.payload.componentUid,
-              slot: outcome.payload.slotName,
-            },
-          ),
-        });
+        if (outcome.payload.warnings.length > 0) {
+          toggleNotification({
+            type: 'warning',
+            message: formatMessage(
+              {
+                id: getTrad('notifications.pasteSuccessWithWarnings'),
+                defaultMessage: enMessages['notifications.pasteSuccessWithWarnings'],
+              },
+              {
+                label: clipLabel ?? outcome.payload.componentUid,
+                slot: outcome.payload.slotName,
+                count: outcome.payload.warnings.length,
+                summary: outcome.payload.warnings.map((w) => w.message).join(' '),
+              },
+            ),
+          });
+        } else {
+          toggleNotification({
+            type: 'success',
+            message: formatMessage(
+              {
+                id: getTrad('notifications.pasteSuccess'),
+                defaultMessage: enMessages['notifications.pasteSuccess'],
+              },
+              {
+                label: clipLabel ?? outcome.payload.componentUid,
+                slot: outcome.payload.slotName,
+              },
+            ),
+          });
+        }
       } else {
         toggleNotification({
           type: 'warning',
@@ -462,6 +507,7 @@ export function useComponentCopier(): UseComponentCopierResult {
     dynamicZoneBlocks,
     filteredDynamicZoneBlocks,
     selectedClip,
+    crossOriginPreview,
     compatibleSlots,
     targetSlotItems,
     openCopyModal: useCallback(() => controller.openCopyModal(), [controller]),
