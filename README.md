@@ -44,11 +44,28 @@ npm run develop
 
 Component Copier is auto-enabled by Strapi's plugin discovery and works out of the box with **zero configuration** and **zero custom RBAC setup**.
 
-1. Open any saved **Source Entry** in the Content Manager Edit View.
-2. In the **Component Copier** sidebar panel, click **Copy Component…**, pick a block from any **Component Slot** (Dynamic Zone, Single Component, or Repeatable Component), and copy it into your browser's **Clipboard History**.
-3. Open any compatible **Target Entry** (same content type, another content type, or another `i18n` locale).
-4. Click **Paste Latest** or open **Paste Component…**, choose your target **Component Slot** and **Paste Placement** (top, bottom, after index, or explicit overwrite for a populated Single Component), review any warnings, and click **Paste into Form**.
-5. Inspect and edit the injected block live in the Content Manager form, then click **Save** (and **Publish** when ready). Nothing is auto-saved on paste.
+### 1. Open Component Copier in the Edit View Sidebar
+
+Open any saved **Source Entry** in the Content Manager Edit View. The **Component Copier** card appears inside Strapi's official right sidebar panel (`right-links` in v4, `addEditViewSidePanel` in v5) with zero idle API calls on load.
+
+![Component Copier sidebar panel in Strapi Content Manager Edit View](docs/images/01-sidebar-panel.png)
+
+### 2. Search & Copy Any Component Slot Item
+
+Click **Copy Component…** to open the searchable Copy modal listing every populated **Component Slot** (Single Components, Dynamic Zone blocks, and Repeatable Component items) with index numbers, component UIDs, previews, and nested/media/relation counts. If the Source Entry has unsaved form changes, a non-blocking warning reminds you that Copy reads the last persisted database version.
+
+![Copy Component modal listing Single, Dynamic Zone, and Repeatable Component items](docs/images/02-copy-modal.png)
+
+### 3. Paste with Placement, Clipboard History & Locale Resolution
+
+Open any compatible **Target Entry** (same content type, another content type, or another `i18n` locale). Click **Paste Latest** for one-click pasting, or open **Paste / Clipboard…** to:
+
+- Pick any item from your bounded browser **Clipboard History** (or switch to **JSON Exchange** to export/import across browsers or environments).
+- Choose the target **Component Slot** and **Paste Placement** (**Bottom**, **Top**, **After item #N**, or explicit overwrite confirmation for a populated Single Component).
+- Review automatic **Locale Resolution**, **Origin Guard**, or **Schema Drift** notices before injecting into unsaved form state.
+- Inspect and edit the pasted block live in the form, then click **Save** (and **Publish** when ready). Nothing is auto-saved on paste.
+
+![Paste and Clipboard History modal with Paste Placement and Locale Resolution](docs/images/03-paste-modal.png)
 
 ## Optional Configuration
 
