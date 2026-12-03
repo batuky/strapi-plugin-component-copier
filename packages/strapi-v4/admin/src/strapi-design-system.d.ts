@@ -49,6 +49,20 @@ declare module '@strapi/design-system' {
     } & Record<string, unknown>
   >;
 
+  export const Checkbox: React.ComponentType<
+    {
+      children?: React.ReactNode;
+      name?: string;
+      id?: string;
+      value?: boolean;
+      indeterminate?: boolean;
+      disabled?: boolean;
+      hint?: string;
+      error?: string;
+      onValueChange?: (value: boolean) => void;
+    } & Record<string, unknown>
+  >;
+
   export const Divider: React.ComponentType<Record<string, unknown>>;
 
   export const Flex: React.ComponentType<
@@ -59,6 +73,20 @@ declare module '@strapi/design-system' {
       gap?: number;
       wrap?: string;
     }
+  >;
+
+  export const IconButton: React.ComponentType<
+    {
+      label?: string;
+      'aria-label'?: string;
+      icon?: React.ReactNode;
+      children?: React.ReactNode;
+      disabled?: boolean;
+      noBorder?: boolean;
+      variant?: 'tertiary' | 'secondary';
+      size?: 'S' | 'M' | 'L';
+      onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+    } & Record<string, unknown>
   >;
 
   export const ModalLayout: React.ComponentType<
@@ -93,6 +121,48 @@ declare module '@strapi/design-system' {
       children?: React.ReactNode;
       value: string;
       disabled?: boolean;
+    } & Record<string, unknown>
+  >;
+
+  export const TabGroup: React.ComponentType<
+    {
+      children?: React.ReactNode;
+      id?: string;
+      label: string;
+      initialSelectedTabIndex?: number;
+      selectedTabIndex?: number;
+      onTabChange?: (index: number) => void;
+      variant?: 'simple';
+    } & Record<string, unknown>
+  >;
+
+  export const Tabs: React.ComponentType<{ children?: React.ReactNode } & Record<string, unknown>>;
+  export const Tab: React.ComponentType<
+    {
+      children?: React.ReactNode;
+      disabled?: boolean;
+      hasError?: boolean;
+    } & Record<string, unknown>
+  >;
+  export const TabPanels: React.ComponentType<
+    { children?: React.ReactNode } & Record<string, unknown>
+  >;
+  export const TabPanel: React.ComponentType<
+    { children?: React.ReactNode } & Record<string, unknown>
+  >;
+
+  export const Textarea: React.ComponentType<
+    {
+      name: string;
+      id?: string;
+      label?: string;
+      placeholder?: string;
+      hint?: string;
+      error?: string;
+      value?: string;
+      readOnly?: boolean;
+      disabled?: boolean;
+      onChange?: (event: React.ChangeEvent<HTMLTextAreaElement>) => void;
     } & Record<string, unknown>
   >;
 
