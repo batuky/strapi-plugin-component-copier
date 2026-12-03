@@ -26,6 +26,7 @@ import {
   type PasteOverrides,
   type PasteOutcome,
   type PastePlacement,
+  type ResolveResponse,
   type SchemaDriftResult,
   type SlotCompatibilityResult,
   type SlotKind,
@@ -34,6 +35,11 @@ import {
 import { PLUGIN_ID } from '../pluginId';
 import enMessages from '../translations/en.json';
 import { isDeepEqual } from '../utils/dirty';
+import {
+  extractComponentMetadatas,
+  getCrossOriginPreviewInfo,
+  type CrossOriginPreviewInfo,
+} from '../utils/external-refs';
 import { formatComponentForV4Form } from '../utils/form-state';
 import { buildSchemaRegistryFromLayout } from '../utils/schema';
 import { getTrad } from '../utils/trad';
@@ -76,6 +82,7 @@ export interface UseComponentCopierResult {
   latestClip: ClipboardItemV1 | null;
   selectedClip: ClipboardItemV1 | null;
   selectedClipDrift: SchemaDriftResult | null;
+  crossOriginPreview: CrossOriginPreviewInfo | null;
   compatibleSlots: SlotCompatibilityResult[];
   historyCompatibility: Record<string, ClipCompatibilitySummary>;
   targetSlotItems: CopyableSlotBlock[];
@@ -167,6 +174,11 @@ export function useComponentCopier(
     [layout, allLayoutData],
   );
 
+  const componentMetadatas = useMemo(
+    () => extractComponentMetadatas(allLayoutData?.components),
+    [allLayoutData?.components],
+  );
+
   const isDirty = useMemo(
     () => !isCreatingEntry && !isDeepEqual(modifiedData, initialData),
     [isCreatingEntry, modifiedData, initialData],
@@ -193,6 +205,7 @@ export function useComponentCopier(
     entryId,
     targetSchema,
     registry,
+    componentMetadatas,
     isCreatingEntry,
     isDirty,
     currentLocale,
@@ -208,6 +221,7 @@ export function useComponentCopier(
     entryId,
     targetSchema,
     registry,
+    componentMetadatas,
     isCreatingEntry,
     isDirty,
     currentLocale,
@@ -218,17 +232,17 @@ export function useComponentCopier(
     post,
   };
 
+  const currentOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost';
+
   const controllerRef = useRef<CopierController | null>(null);
   if (!controllerRef.current) {
     const historyStore = createClipboardHistoryStore({
       storage: createSafeBrowserStorage(),
       maxHistoryItems,
     });
-
-    const currentOrigin =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'http://localhost';
 
     const transport: CopierTransport = {
       async copyComponent(request) {
@@ -244,9 +258,15 @@ export function useComponentCopier(
         });
         return response.data;
       },
-      async resolveReferences() {
-        // Server /resolve endpoint for External References is delivered in issue #6.
-        return { resolvedRefs: [], warnings: [] };
+      async resolveReferences(request) {
+        const cur = latestRef.current;
+        const response = await cur.post<ResolveResponse>(`/${PLUGIN_ID}/resolve`, {
+          targetModelUid: request.targetModelUid,
+          sourceLocale: request.sourceLocale,
+          targetLocale: request.targetLocale,
+          externalRefs: request.externalRefs,
+        });
+        return response.data;
       },
     };
 
@@ -266,13 +286,15 @@ export function useComponentCopier(
         };
       },
       transport,
-      formatComponentForForm: ({ componentUid, slotName, slotKind, data }) => {
+      formatComponentForForm: ({ componentUid, slotName, slotKind, data, resolvedRefs }) => {
         const cur = latestRef.current;
         return formatComponentForV4Form({
           registry: cur.registry,
           componentUid,
           slotKind,
           data,
+          resolvedRefs,
+          componentMetadatas: cur.componentMetadatas,
           modifiedSlotValue: cur.modifiedData?.[slotName],
           initialSlotValue: cur.initialData?.[slotName],
         });
@@ -463,6 +485,11 @@ export function useComponentCopier(
     return map;
   }, [state.history, targetSchema, slotValues]);
 
+  const crossOriginPreview = useMemo(
+    () => getCrossOriginPreviewInfo(selectedClip, currentOrigin),
+    [selectedClip, currentOrigin],
+  );
+
   const compatibleSlots = useMemo(() => {
     if (!selectedClip) {
       return [];
@@ -583,29 +610,40 @@ export function useComponentCopier(
             .map((w) => w.path ?? w.field)
             .filter((name): name is string => Boolean(name));
 
-          const summary =
-            driftFields.length > 0
-              ? formatMessage(
-                  {
-                    id: getTrad('notifications.pasteSchemaDriftSummary'),
-                    defaultMessage: enMessages['notifications.pasteSchemaDriftSummary'],
-                  },
-                  { fields: driftFields.join(', ') },
-                )
-              : warnings.map((w) => w.message).join(' ');
+          const otherMessages = warnings
+            .filter(
+              (w) =>
+                w.code !== 'SCHEMA_DRIFT_UNKNOWN_FIELD' &&
+                w.code !== 'SCHEMA_DRIFT_TYPE_MISMATCH',
+            )
+            .map((w) => w.message);
+
+          const summaryParts: string[] = [];
+          if (driftFields.length > 0) {
+            summaryParts.push(
+              formatMessage(
+                {
+                  id: getTrad('notifications.pasteSchemaDriftSummary'),
+                  defaultMessage: enMessages['notifications.pasteSchemaDriftSummary'],
+                },
+                { fields: driftFields.join(', ') },
+              ),
+            );
+          }
+          summaryParts.push(...otherMessages);
 
           toggleNotification({
             type: 'warning',
             message: formatMessage(
               {
-                id: getTrad('notifications.pasteWarnings'),
-                defaultMessage: enMessages['notifications.pasteWarnings'],
+                id: getTrad('notifications.pasteSuccessWithWarnings'),
+                defaultMessage: enMessages['notifications.pasteSuccessWithWarnings'],
               },
               {
                 label: clipLabel ?? outcome.payload.componentUid,
                 slot: outcome.payload.slotName,
                 count: warnings.length,
-                summary,
+                summary: summaryParts.join(' '),
               },
             ),
           });
@@ -696,6 +734,7 @@ export function useComponentCopier(
     latestClip,
     selectedClip,
     selectedClipDrift,
+    crossOriginPreview,
     compatibleSlots,
     historyCompatibility,
     targetSlotItems,

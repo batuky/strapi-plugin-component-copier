@@ -35,8 +35,10 @@ import type {
   CopyableSlotBlock,
 } from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
+import type { CrossOriginPreviewInfo } from '../utils/external-refs';
 import { getTrad } from '../utils/trad';
 import { ClipboardJsonTab } from './ClipboardJsonTab';
+import { CrossOriginWarningBanner } from './ExternalRefWarnings';
 
 const StyledSelect = styled.select`
   width: 100%;
@@ -53,7 +55,8 @@ export interface PasteComponentModalProps {
   maxHistoryItems: number;
   historyCompatibility: Record<string, ClipCompatibilitySummary>;
   selectedClip: ClipboardItemV1 | null;
-  driftPreview: SchemaDriftResult | null;
+  driftPreview?: SchemaDriftResult | null;
+  crossOriginPreview?: CrossOriginPreviewInfo | null;
   compatibleSlots: SlotCompatibilityResult[];
   selectedTargetSlot: string | null;
   targetSlotItems: CopyableSlotBlock[];
@@ -78,7 +81,8 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
   maxHistoryItems,
   historyCompatibility,
   selectedClip,
-  driftPreview,
+  driftPreview = null,
+  crossOriginPreview = null,
   compatibleSlots,
   selectedTargetSlot,
   targetSlotItems,
@@ -279,6 +283,8 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
                   })}
                 </Flex>
               </Flex>
+
+              <CrossOriginWarningBanner preview={crossOriginPreview} />
 
               {validSlots.length === 0 ? (
                 <Alert variant="danger" title={selectedClip.componentUid}>

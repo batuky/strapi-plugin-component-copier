@@ -1,7 +1,6 @@
 import React from 'react';
 import { useIntl } from 'react-intl';
 import {
-  Alert,
   Badge,
   Box,
   Button,
@@ -15,6 +14,7 @@ import { useComponentCopier } from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
 import { getTrad } from '../utils/trad';
 import { CopyComponentModal } from './CopyComponentModal';
+import { PasteWarningsSummary } from './ExternalRefWarnings';
 import { PasteComponentModal } from './PasteComponentModal';
 
 export const ComponentCopierPanel: React.FC = () => {
@@ -145,30 +145,10 @@ export const ComponentCopierPanel: React.FC = () => {
         </Button>
 
         {copier.activeWarnings.length > 0 && (
-          <Alert
-            variant="default"
-            title={formatMessage(
-              {
-                id: getTrad('panel.warningsTitle'),
-                defaultMessage: enMessages['panel.warningsTitle'],
-              },
-              { count: copier.activeWarnings.length },
-            )}
-            closeLabel={formatMessage({
-              id: getTrad('panel.dismissWarnings'),
-              defaultMessage: enMessages['panel.dismissWarnings'],
-            })}
+          <PasteWarningsSummary
+            warnings={copier.activeWarnings}
             onClose={copier.dismissWarnings}
-          >
-            {copier.activeWarnings.map((warning, idx) => (
-              <span
-                key={`${warning.code}-${warning.path ?? idx}`}
-                style={{ display: 'block' }}
-              >
-                {warning.path ? `${warning.path}: ${warning.message}` : warning.message}
-              </span>
-            ))}
-          </Alert>
+          />
         )}
       </Flex>
 
@@ -195,6 +175,7 @@ export const ComponentCopierPanel: React.FC = () => {
           historyCompatibility={copier.historyCompatibility}
           selectedClip={copier.selectedClip}
           driftPreview={copier.selectedClipDrift}
+          crossOriginPreview={copier.crossOriginPreview}
           compatibleSlots={copier.compatibleSlots}
           selectedTargetSlot={copier.state.selectedTargetSlot}
           targetSlotItems={copier.targetSlotItems}
