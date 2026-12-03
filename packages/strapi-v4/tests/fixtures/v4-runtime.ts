@@ -309,7 +309,32 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
     entityService: {
       async findOne(uid: string, id: string | number, params: Record<string, unknown> = {}) {
         findOneCalls.push({ uid, id, params });
-        return entries[uid]?.[id] ?? entries[uid]?.[String(id)] ?? null;
+        const raw = entries[uid]?.[id] ?? entries[uid]?.[String(id)] ?? null;
+        if (!raw) {
+          return null;
+        }
+        const clone = structuredClone(raw);
+        // Simulate real Strapi @strapi/database morphToMany behavior:
+        // when populate[slot].on is specified, only items whose __component is a key in `on` are returned.
+        const populate = params['populate'];
+        if (populate && typeof populate === 'object') {
+          for (const [slotName, slotPop] of Object.entries(populate as Record<string, unknown>)) {
+            if (
+              slotPop &&
+              typeof slotPop === 'object' &&
+              'on' in slotPop &&
+              slotPop.on &&
+              typeof slotPop.on === 'object' &&
+              Array.isArray(clone[slotName])
+            ) {
+              const allowed = new Set(Object.keys(slotPop.on as Record<string, unknown>));
+              clone[slotName] = (clone[slotName] as Array<Record<string, unknown>>).filter(
+                (item) => typeof item?.['__component'] === 'string' && allowed.has(item['__component']),
+              );
+            }
+          }
+        }
+        return clone;
       },
       async findMany(uid: string, params: Record<string, unknown> = {}) {
         findManyCalls.push({ uid, params });
