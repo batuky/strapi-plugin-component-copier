@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useIntl } from 'react-intl';
 import styled from 'styled-components';
 import {
@@ -6,25 +6,38 @@ import {
   Badge,
   Box,
   Button,
+  Checkbox,
   Flex,
+  IconButton,
   ModalBody,
   ModalFooter,
   ModalHeader,
   ModalLayout,
   Radio,
   RadioGroup,
+  Tab,
+  TabGroup,
+  TabPanel,
+  TabPanels,
+  Tabs,
   Typography,
 } from '@strapi/design-system';
-import { Download } from '@strapi/icons';
+import { Download, Trash } from '@strapi/icons';
 import type {
   ClipboardItemV1,
+  ImportClipboardJsonResult,
   PastePlacement,
+  SchemaDriftResult,
   SlotCompatibilityResult,
 } from '@strapi-plugin-component-copier/core';
-import type { CopyableSlotBlock } from '../hooks/useComponentCopier';
+import type {
+  ClipCompatibilitySummary,
+  CopyableSlotBlock,
+} from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
 import type { CrossOriginPreviewInfo } from '../utils/external-refs';
 import { getTrad } from '../utils/trad';
+import { ClipboardJsonTab } from './ClipboardJsonTab';
 import { CrossOriginWarningBanner } from './ExternalRefWarnings';
 
 const StyledSelect = styled.select`
@@ -38,35 +51,58 @@ const StyledSelect = styled.select`
 `;
 
 export interface PasteComponentModalProps {
+  history: ClipboardItemV1[];
+  maxHistoryItems: number;
+  historyCompatibility: Record<string, ClipCompatibilitySummary>;
   selectedClip: ClipboardItemV1 | null;
+  driftPreview?: SchemaDriftResult | null;
   crossOriginPreview?: CrossOriginPreviewInfo | null;
   compatibleSlots: SlotCompatibilityResult[];
   selectedTargetSlot: string | null;
   targetSlotItems: CopyableSlotBlock[];
   placement: PastePlacement;
+  confirmOverwrite: boolean;
   isBusy: boolean;
   lastError: string | null;
+  onSelectClip: (clipId: string) => void;
+  onDeleteClip: (clipId: string) => void;
+  onClearHistory: () => void;
+  onExportJson: (clipId: string) => string | null;
+  onImportJson: (json: string) => ImportClipboardJsonResult;
   onSelectTargetSlot: (slotName: string) => void;
   onPlacementChange: (placement: PastePlacement) => void;
+  onConfirmOverwriteChange: (confirmed: boolean) => void;
   onPaste: () => void;
   onClose: () => void;
 }
 
 export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
+  history,
+  maxHistoryItems,
+  historyCompatibility,
   selectedClip,
+  driftPreview = null,
   crossOriginPreview = null,
   compatibleSlots,
   selectedTargetSlot,
   targetSlotItems,
   placement,
+  confirmOverwrite,
   isBusy,
   lastError,
+  onSelectClip,
+  onDeleteClip,
+  onClearHistory,
+  onExportJson,
+  onImportJson,
   onSelectTargetSlot,
   onPlacementChange,
+  onConfirmOverwriteChange,
   onPaste,
   onClose,
 }) => {
   const { formatMessage } = useIntl();
+  const [selectedTabIndex, setSelectedTabIndex] = useState(0);
 
   const validSlots = compatibleSlots.filter((s) => s.compatible);
   const blockedSlot = compatibleSlots.find((s) => !s.compatible);
@@ -74,7 +110,10 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
     validSlots.find((s) => s.slotName === selectedTargetSlot) ??
     (validSlots.length === 1 ? validSlots[0] : undefined);
 
-  const canPaste = Boolean(selectedClip && activeSlot && !isBusy);
+  const needsOverwriteConfirm = Boolean(activeSlot?.requiresOverwriteConfirmation);
+  const canPaste = Boolean(
+    selectedClip && activeSlot && !isBusy && (!needsOverwriteConfirm || confirmOverwrite),
+  );
   const placementMode = placement.mode;
   const afterIndex = placement.mode === 'after' ? placement.index : 0;
 
@@ -95,14 +134,42 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
       </ModalHeader>
 
       <ModalBody>
-        <Flex direction="column" alignItems="stretch" gap={4}>
-          {lastError && (
-            <Alert variant="danger" title="Error">
-              {lastError}
-            </Alert>
-          )}
+        <TabGroup
+          id="component-copier-paste-tabs"
+          label={formatMessage({
+            id: getTrad('pasteModal.tabsLabel'),
+            defaultMessage: enMessages['pasteModal.tabsLabel'],
+          })}
+          selectedTabIndex={selectedTabIndex}
+          onTabChange={setSelectedTabIndex}
+          variant="simple"
+        >
+          <Tabs>
+            <Tab>
+              {formatMessage({
+                id: getTrad('pasteModal.tabHistory'),
+                defaultMessage: enMessages['pasteModal.tabHistory'],
+              })}
+            </Tab>
+            <Tab>
+              {formatMessage({
+                id: getTrad('pasteModal.tabJson'),
+                defaultMessage: enMessages['pasteModal.tabJson'],
+              })}
+            </Tab>
+          </Tabs>
 
-          {!selectedClip ? (
+          <TabPanels>
+            <TabPanel>
+              <Box paddingTop={4}>
+                <Flex direction="column" alignItems="stretch" gap={4}>
+                  {lastError && (
+                    <Alert variant="danger" title="Error">
+                      {lastError}
+                    </Alert>
+                  )}
+
+                  {history.length === 0 || !selectedClip ? (
             <Box padding={4} background="neutral100" hasRadius>
               <Typography textColor="neutral600">
                 {formatMessage({
@@ -113,31 +180,109 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
             </Box>
           ) : (
             <>
-              <Box padding={3} background="neutral100" borderColor="neutral200" hasRadius>
-                <Flex direction="column" alignItems="flex-start" gap={1}>
+              <Flex direction="column" alignItems="stretch" gap={2}>
+                <Flex justifyContent="space-between" alignItems="center" gap={2}>
                   <Typography variant="sigma" textColor="neutral600">
-                    {formatMessage({
-                      id: getTrad('pasteModal.selectedClip'),
-                      defaultMessage: enMessages['pasteModal.selectedClip'],
-                    })}
-                  </Typography>
-                  <Flex alignItems="center" gap={2}>
-                    <Typography fontWeight="bold" textColor="neutral800">
-                      {selectedClip.previewLabel}
-                    </Typography>
-                    <Badge>{selectedClip.componentUid}</Badge>
-                  </Flex>
-                  <Typography variant="pi" textColor="neutral600">
                     {formatMessage(
                       {
-                        id: getTrad('copyModal.counts'),
-                        defaultMessage: enMessages['copyModal.counts'],
+                        id: getTrad('pasteModal.historyHeader'),
+                        defaultMessage: enMessages['pasteModal.historyHeader'],
                       },
-                      selectedClip.counts,
+                      { count: history.length, max: maxHistoryItems },
                     )}
                   </Typography>
+                  <Button
+                    variant="danger-light"
+                    size="S"
+                    startIcon={<Trash />}
+                    onClick={onClearHistory}
+                  >
+                    {formatMessage({
+                      id: getTrad('pasteModal.clearHistory'),
+                      defaultMessage: enMessages['pasteModal.clearHistory'],
+                    })}
+                  </Button>
                 </Flex>
-              </Box>
+
+                <Flex direction="column" alignItems="stretch" gap={2}>
+                  {history.map((clip) => {
+                    const isSelected = clip.clipId === selectedClip.clipId;
+                    const compatStatus =
+                      historyCompatibility[clip.clipId]?.status ?? 'incompatible';
+                    const compatKey =
+                      compatStatus === 'compatible'
+                        ? 'pasteModal.badgeCompatible'
+                        : compatStatus === 'max_limit'
+                          ? 'pasteModal.badgeMaxLimit'
+                          : 'pasteModal.badgeIncompatible';
+                    const removeLabel = formatMessage(
+                      {
+                        id: getTrad('pasteModal.removeClipLabel'),
+                        defaultMessage: enMessages['pasteModal.removeClipLabel'],
+                      },
+                      { label: clip.previewLabel },
+                    );
+
+                    return (
+                      <Box
+                        key={clip.clipId}
+                        padding={3}
+                        background={isSelected ? 'primary100' : 'neutral100'}
+                        borderColor={isSelected ? 'primary600' : 'neutral200'}
+                        hasRadius
+                      >
+                        <Flex justifyContent="space-between" alignItems="center" gap={2}>
+                          <Box
+                            as="button"
+                            type="button"
+                            aria-pressed={isSelected}
+                            onClick={() => onSelectClip(clip.clipId)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              padding: 0,
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              flex: 1,
+                            }}
+                          >
+                            <Flex direction="column" alignItems="flex-start" gap={1}>
+                              <Flex alignItems="center" gap={2} wrap="wrap">
+                                <Typography fontWeight="bold" textColor="neutral800">
+                                  {clip.previewLabel}
+                                </Typography>
+                                <Badge>{clip.componentUid}</Badge>
+                                <Badge active={compatStatus === 'compatible'}>
+                                  {formatMessage({
+                                    id: getTrad(compatKey),
+                                    defaultMessage: enMessages[compatKey],
+                                  })}
+                                </Badge>
+                              </Flex>
+                              <Typography variant="pi" textColor="neutral600">
+                                {formatMessage(
+                                  {
+                                    id: getTrad('copyModal.counts'),
+                                    defaultMessage: enMessages['copyModal.counts'],
+                                  },
+                                  clip.counts,
+                                )}
+                              </Typography>
+                            </Flex>
+                          </Box>
+
+                          <IconButton
+                            label={removeLabel}
+                            icon={<Trash />}
+                            noBorder
+                            onClick={() => onDeleteClip(clip.clipId)}
+                          />
+                        </Flex>
+                      </Box>
+                    );
+                  })}
+                </Flex>
+              </Flex>
 
               <CrossOriginWarningBanner preview={crossOriginPreview} />
 
@@ -197,6 +342,60 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
                         :
                       </Typography>
                       <Badge active>{activeSlot?.slotName}</Badge>
+                    </Flex>
+                  )}
+
+                  {activeSlot && driftPreview && driftPreview.skippedFields.length > 0 && (
+                    <Alert
+                      variant="default"
+                      title={formatMessage({
+                        id: getTrad('pasteModal.schemaDriftTitle'),
+                        defaultMessage: enMessages['pasteModal.schemaDriftTitle'],
+                      })}
+                    >
+                      {formatMessage(
+                        {
+                          id: getTrad('pasteModal.schemaDriftBody'),
+                          defaultMessage: enMessages['pasteModal.schemaDriftBody'],
+                        },
+                        {
+                          count: driftPreview.skippedFields.length,
+                          fields: driftPreview.skippedFields.join(', '),
+                        },
+                      )}
+                    </Alert>
+                  )}
+
+                  {activeSlot && activeSlot.requiresOverwriteConfirmation && (
+                    <Flex direction="column" alignItems="stretch" gap={2}>
+                      <Alert
+                        variant="default"
+                        title={formatMessage({
+                          id: getTrad('pasteModal.overwriteTitle'),
+                          defaultMessage: enMessages['pasteModal.overwriteTitle'],
+                        })}
+                      >
+                        {formatMessage(
+                          {
+                            id: getTrad('pasteModal.overwriteBody'),
+                            defaultMessage: enMessages['pasteModal.overwriteBody'],
+                          },
+                          { slotName: activeSlot.slotName },
+                        )}
+                      </Alert>
+                      <Checkbox
+                        name="component-copier-confirm-overwrite"
+                        value={confirmOverwrite}
+                        onValueChange={onConfirmOverwriteChange}
+                      >
+                        {formatMessage(
+                          {
+                            id: getTrad('pasteModal.overwriteConfirmLabel'),
+                            defaultMessage: enMessages['pasteModal.overwriteConfirmLabel'],
+                          },
+                          { slotName: activeSlot.slotName },
+                        )}
+                      </Checkbox>
                     </Flex>
                   )}
 
@@ -279,21 +478,24 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
                               })
                             }
                           >
-                            {targetSlotItems.map((item) => (
-                              <option key={item.index} value={String(item.index)}>
-                                {formatMessage(
-                                  {
-                                    id: getTrad('pasteModal.afterOption'),
-                                    defaultMessage: enMessages['pasteModal.afterOption'],
-                                  },
-                                  {
-                                    index: item.index + 1,
-                                    label: item.previewLabel,
-                                    uid: item.componentUid,
-                                  },
-                                )}
-                              </option>
-                            ))}
+                            {targetSlotItems.map((item) => {
+                              const idx = item.index ?? 0;
+                              return (
+                                <option key={idx} value={String(idx)}>
+                                  {formatMessage(
+                                    {
+                                      id: getTrad('pasteModal.afterOption'),
+                                      defaultMessage: enMessages['pasteModal.afterOption'],
+                                    },
+                                    {
+                                      index: idx + 1,
+                                      label: item.previewLabel,
+                                      uid: item.componentUid,
+                                    },
+                                  )}
+                                </option>
+                              );
+                            })}
                           </StyledSelect>
                         </Flex>
                       )}
@@ -302,8 +504,22 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
                 </>
               )}
             </>
-          )}
-        </Flex>
+                  )}
+                </Flex>
+              </Box>
+            </TabPanel>
+
+            <TabPanel>
+              <ClipboardJsonTab
+                history={history}
+                selectedClipId={selectedClip?.clipId ?? null}
+                onExportJson={onExportJson}
+                onImportJson={onImportJson}
+                onImported={() => setSelectedTabIndex(0)}
+              />
+            </TabPanel>
+          </TabPanels>
+        </TabGroup>
       </ModalBody>
 
       <ModalFooter

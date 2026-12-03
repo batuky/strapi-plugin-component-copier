@@ -56,9 +56,13 @@ export const CrossOriginWarningBanner: React.FC<CrossOriginWarningBannerProps> =
 
 export interface PasteWarningsSummaryProps {
   warnings: CopierWarning[];
+  onClose?: () => void;
 }
 
-export const PasteWarningsSummary: React.FC<PasteWarningsSummaryProps> = ({ warnings }) => {
+export const PasteWarningsSummary: React.FC<PasteWarningsSummaryProps> = ({
+  warnings,
+  onClose,
+}) => {
   const { formatMessage } = useIntl();
 
   if (warnings.length === 0) {
@@ -75,6 +79,15 @@ export const PasteWarningsSummary: React.FC<PasteWarningsSummaryProps> = ({ warn
         },
         { count: warnings.length },
       )}
+      {...(onClose
+        ? {
+            closeLabel: formatMessage({
+              id: getTrad('panel.dismissWarnings'),
+              defaultMessage: enMessages['panel.dismissWarnings'],
+            }),
+            onClose,
+          }
+        : {})}
     >
       {warnings.map((warning, idx) => (
         <React.Fragment key={`${warning.code}-${warning.path ?? idx}`}>
