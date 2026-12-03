@@ -3,3 +3,5 @@ packages:
 
 allowBuilds:
   esbuild: true
+  '@swc/core': true
+  core-js-pure: false
