@@ -1,0 +1,58 @@
+{
+  "name": "@strapi-component-copier/strapi-v4",
+  "version": "1.0.0-alpha.0",
+  "description": "Schema-driven Component Copier plugin for Strapi v4 Content Manager",
+  "license": "MIT",
+  "main": "./strapi-server.js",
+  "files": [
+    "dist",
+    "strapi-server.js",
+    "strapi-admin.js"
+  ],
+  "strapi": {
+    "name": "component-copier",
+    "displayName": "Component Copier",
+    "description": "Copy and paste components with nested structures, media, and relations across Content Manager entries.",
+    "kind": "plugin"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@strapi-plugin-component-copier/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@strapi/strapi": "^4.15.0",
+    "@strapi/design-system": "^1.0.0",
+    "@strapi/helper-plugin": "^4.15.0",
+    "@strapi/icons": "^1.0.0",
+    "react": "^17.0.2 || ^18.0.0",
+    "react-dom": "^17.0.2 || ^18.0.0",
+    "react-intl": "^5.0.0 || ^6.0.0",
+    "styled-components": "^5.2.1"
+  },
+  "devDependencies": {
+    "@strapi/design-system": "^1.19.0",
+    "@strapi/icons": "^1.19.0",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@testing-library/user-event": "^14.5.2",
+    "@types/node": "^22.15.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/styled-components": "^5.1.34",
+    "jsdom": "^25.0.1",
+    "lodash": "^4.17.21",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-intl": "^6.6.8",
+    "react-router-dom": "^5.3.4",
+    "styled-components": "^5.3.11",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}
