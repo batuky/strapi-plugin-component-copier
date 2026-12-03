@@ -17,11 +17,22 @@ describe('buildSlotPopulate (targeted single-slot populate builder)', () => {
     expect(Object.keys(result.populate)).toEqual(['contentSections']);
 
     const slotPopulate = result.populate['contentSections'] as {
-      on: Record<string, { populate: Record<string, unknown> }>;
+      on: Record<string, true | { populate: Record<string, unknown> }>;
     };
-    expect(Object.keys(slotPopulate.on)).toEqual(['sections.hero']);
+    // All allowed DZ UIDs remain in `on` so Strapi's morphToMany query preserves item indices,
+    // while non-target siblings stay lightweight `true` (no nested joins or sibling warnings).
+    expect(Object.keys(slotPopulate.on)).toEqual([
+      'sections.hero',
+      'sections.blog-slider',
+      'sections.recursive-tree',
+      'sections.cycle-root',
+    ]);
+    expect(slotPopulate.on['sections.blog-slider']).toBe(true);
+    expect(slotPopulate.on['sections.recursive-tree']).toBe(true);
+    expect(slotPopulate.on['sections.cycle-root']).toBe(true);
 
-    const heroPopulate = slotPopulate.on['sections.hero']!.populate;
+    const heroPopulate = (slotPopulate.on['sections.hero'] as { populate: Record<string, unknown> })
+      .populate;
 
     // Media uses lightweight metadata projection
     expect(heroPopulate['backgroundImage']).toEqual({ fields: [...MEDIA_POPULATE_FIELDS] });
