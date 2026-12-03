@@ -15,6 +15,7 @@ export interface FormatV5ComponentOptions {
   data: Record<string, unknown>;
   resolvedRefs: ExternalRef[];
   currentSlotValue: unknown;
+  targetMainFields?: Record<string, string>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -63,26 +64,74 @@ export function generateNextV5TempKey(existingList: unknown): string {
   return nextKey;
 }
 
-function formatMediaForV5(ref: ExternalMediaRef): unknown {
-  if (ref.multiple) {
-    return ref.metadata.map((item) => deepClone(item));
+function resolveMainFieldName(
+  targetUid: string,
+  registry: SchemaRegistry,
+  targetMainFields?: Record<string, string>,
+): string | undefined {
+  if (targetMainFields && typeof targetMainFields[targetUid] === 'string' && targetMainFields[targetUid].length > 0) {
+    return targetMainFields[targetUid];
   }
-  return ref.metadata[0] ? deepClone(ref.metadata[0]) : null;
+  const targetSchema = registry.contentTypes[targetUid];
+  if (!targetSchema) {
+    return undefined;
+  }
+  if (targetSchema.mainField) {
+    return targetSchema.mainField;
+  }
+  for (const [attrName, attr] of Object.entries(targetSchema.attributes)) {
+    if ((attr.type === 'string' || attr.type === 'uid') && !attr.private) {
+      return attrName;
+    }
+  }
+  return undefined;
 }
 
-function formatRelationForV5(ref: ExternalRelationRef): {
+function sanitizeMediaObjectForV5(item: Record<string, unknown>): Record<string, unknown> {
+  const cloned = deepClone(item);
+  delete cloned['documentId'];
+  if (typeof cloned['id'] !== 'number') {
+    const parsedId = Number(cloned['id']);
+    if (Number.isFinite(parsedId)) {
+      cloned['id'] = parsedId;
+    }
+  }
+  return cloned;
+}
+
+function formatMediaForV5(ref: ExternalMediaRef): unknown {
+  if (ref.multiple) {
+    return ref.metadata.map((item) =>
+      sanitizeMediaObjectForV5(item as unknown as Record<string, unknown>),
+    );
+  }
+  return ref.metadata[0]
+    ? sanitizeMediaObjectForV5(ref.metadata[0] as unknown as Record<string, unknown>)
+    : null;
+}
+
+function formatRelationForV5(
+  ref: ExternalRelationRef,
+  registry: SchemaRegistry,
+  targetMainFields?: Record<string, string>,
+): {
   connect: Array<Record<string, unknown>>;
   disconnect: never[];
 } {
-  if (ref.items.length === 0) {
+  const isToOne = ref.relationType === 'oneToOne' || ref.relationType === 'manyToOne';
+  const items = isToOne ? ref.items.slice(0, 1) : ref.items;
+  if (items.length === 0) {
     return { connect: [], disconnect: [] };
   }
 
-  const keys = generateNKeysBetween(null, null, ref.items.length);
-  const connect = ref.items.map((item, idx) => {
-    const label = item.mainField ?? item.documentId ?? (item.id !== undefined ? String(item.id) : '');
+  const mainFieldName = resolveMainFieldName(ref.targetUid, registry, targetMainFields);
+  const keys = generateNKeysBetween(null, null, items.length);
+  const connect = items.map((item, idx) => {
+    const locale = item.locale ?? null;
+    const label =
+      item.mainField ?? item.documentId ?? (item.id !== undefined ? String(item.id) : '');
     const status = item.publishedAt ? 'published' : 'draft';
-    const localeQuery = item.locale ? `?plugins[i18n][locale]=${encodeURIComponent(item.locale)}` : '';
+    const localeQuery = locale ? `?plugins[i18n][locale]=${encodeURIComponent(locale)}` : '';
     const href = item.documentId
       ? `../collection-types/${ref.targetUid}/${item.documentId}${localeQuery}`
       : undefined;
@@ -90,15 +139,19 @@ function formatRelationForV5(ref: ExternalRelationRef): {
     return {
       ...(item.id !== undefined ? { id: item.id } : {}),
       ...(item.documentId !== undefined ? { documentId: item.documentId } : {}),
-      ...(item.locale !== undefined ? { locale: item.locale } : {}),
+      locale,
       status,
+      ...(mainFieldName && item.mainField !== undefined
+        ? { [mainFieldName]: item.mainField }
+        : item.mainField !== undefined
+          ? { mainField: item.mainField }
+          : {}),
       label,
-      ...(item.mainField !== undefined ? { mainField: item.mainField } : {}),
       ...(href ? { href } : {}),
       apiData: {
         ...(item.id !== undefined ? { id: item.id } : {}),
         ...(item.documentId !== undefined ? { documentId: item.documentId } : {}),
-        ...(item.locale !== undefined ? { locale: item.locale } : {}),
+        locale,
       },
       __temp_key__: keys[idx] ?? `a${idx}`,
     };
@@ -171,11 +224,12 @@ function prepareV5ComponentTree(
 export function formatComponentForV5FormState(
   options: FormatV5ComponentOptions,
 ): Record<string, unknown> {
-  const { registry, componentUid, slotKind, data, resolvedRefs, currentSlotValue } = options;
+  const { registry, componentUid, slotKind, data, resolvedRefs, currentSlotValue, targetMainFields } =
+    options;
 
   const withRefs = applyExternalRefsToData(data, resolvedRefs, {
     formatMedia: formatMediaForV5,
-    formatRelation: formatRelationForV5,
+    formatRelation: (ref) => formatRelationForV5(ref, registry, targetMainFields),
   });
 
   const prepared = prepareV5ComponentTree(registry, componentUid, withRefs);

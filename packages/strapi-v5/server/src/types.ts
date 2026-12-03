@@ -3,6 +3,7 @@ import type {
   ComponentSchema,
   ContentTypeSchema,
   DocumentStatus,
+  ExternalRef,
   SchemaRegistry,
   SlotKind,
 } from '@strapi-plugin-component-copier/core';
@@ -23,6 +24,10 @@ export interface StrapiPermissionChecker {
   ) => Promise<Record<string, unknown>>;
 }
 
+export interface StrapiDbQuery {
+  findMany: (params: Record<string, unknown>) => Promise<Record<string, unknown>[]>;
+}
+
 export interface StrapiV5DocumentService {
   findOne: (params: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
   findFirst: (params: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
@@ -38,6 +43,9 @@ export interface StrapiV5Runtime {
   };
   plugin: (name: string) => {
     service: (serviceName: string) => unknown;
+  };
+  db?: {
+    query: (uid: string) => StrapiDbQuery;
   };
   documents: (uid: string) => StrapiV5DocumentService;
 }
@@ -71,6 +79,14 @@ export interface CopyEndpointBody {
   locale?: string | null;
   status?: DocumentStatus;
   sourceOrigin: string;
+}
+
+export interface ResolveEndpointBody {
+  targetModelUid: string;
+  sourceLocale: string | null;
+  targetLocale: string | null;
+  targetStatus?: DocumentStatus;
+  externalRefs: ExternalRef[];
 }
 
 export interface KoaAdminContext {

@@ -27,7 +27,7 @@ export const V5_CONTENT_TYPES: Record<string, ContentTypeSchema> = {
       },
       sections: {
         type: 'dynamiczone',
-        components: ['sections.hero', 'sections.faq', 'sections.rich-article'],
+        components: ['sections.hero', 'sections.faq', 'sections.rich-article', 'sections.showcase'],
       },
     },
   },
@@ -57,6 +57,26 @@ export const V5_CONTENT_TYPES: Record<string, ContentTypeSchema> = {
     attributes: {
       title: { type: 'string' },
       slug: { type: 'uid' },
+    },
+  },
+  'api::category.category': {
+    uid: 'api::category.category',
+    mainField: 'name',
+    options: { draftAndPublish: false },
+    pluginOptions: { i18n: { localized: false } },
+    attributes: {
+      name: { type: 'string' },
+      slug: { type: 'uid' },
+    },
+  },
+  'api::author.author': {
+    uid: 'api::author.author',
+    mainField: 'fullName',
+    options: { draftAndPublish: true },
+    pluginOptions: { i18n: { localized: true } },
+    attributes: {
+      fullName: { type: 'string' },
+      bio: { type: 'text' },
     },
   },
 };
@@ -145,6 +165,77 @@ export const V5_COMPONENTS: Record<string, ComponentSchema> = {
       title: { type: 'string' },
       content: { type: 'blocks' },
       publishedDate: { type: 'date' },
+    },
+  },
+  'elements.card-media': {
+    uid: 'elements.card-media',
+    info: { displayName: 'Card Media' },
+    attributes: {
+      caption: { type: 'string' },
+      icon: { type: 'media', multiple: false },
+      attachments: { type: 'media', multiple: true },
+      linkedArticle: {
+        type: 'relation',
+        relation: 'oneToOne',
+        target: 'api::article.article',
+      },
+      relatedAuthors: {
+        type: 'relation',
+        relation: 'manyToMany',
+        target: 'api::author.author',
+      },
+    },
+  },
+  'elements.showcase-item': {
+    uid: 'elements.showcase-item',
+    info: { displayName: 'Showcase Item' },
+    attributes: {
+      title: { type: 'string' },
+      primaryCategory: {
+        type: 'relation',
+        relation: 'manyToOne',
+        target: 'api::category.category',
+      },
+      nestedCard: {
+        type: 'component',
+        component: 'elements.card-media',
+        repeatable: false,
+      },
+    },
+  },
+  'sections.showcase': {
+    uid: 'sections.showcase',
+    info: { displayName: 'Showcase Section' },
+    attributes: {
+      title: { type: 'string' },
+      bodyBlocks: { type: 'blocks' },
+      cover: { type: 'media', multiple: false },
+      gallery: { type: 'media', multiple: true },
+      leadArticle: {
+        type: 'relation',
+        relation: 'oneToOne',
+        target: 'api::article.article',
+      },
+      featuredArticles: {
+        type: 'relation',
+        relation: 'oneToMany',
+        target: 'api::article.article',
+      },
+      primaryCategory: {
+        type: 'relation',
+        relation: 'manyToOne',
+        target: 'api::category.category',
+      },
+      categories: {
+        type: 'relation',
+        relation: 'manyToMany',
+        target: 'api::category.category',
+      },
+      items: {
+        type: 'component',
+        component: 'elements.showcase-item',
+        repeatable: true,
+      },
     },
   },
 };
