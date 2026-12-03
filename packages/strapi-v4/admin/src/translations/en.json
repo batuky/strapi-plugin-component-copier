@@ -66,10 +66,10 @@
   "jsonTab.copiedJsonButton": "Copied JSON",
   "jsonTab.importHeading": "Import Clipboard Item",
   "jsonTab.importTextareaLabel": "Import Clipboard Item JSON",
-  "jsonTab.importPlaceholder": "Paste a Clipboard Item v1 JSON payload here…",
+  "jsonTab.importPlaceholder": "Paste a Clipboard Item v1 JSON here…",
   "jsonTab.importButton": "Import JSON",
   "jsonTab.importErrorTitle": "Invalid Clipboard Item JSON",
-  "jsonTab.importEmptyError": "Paste a JSON payload before importing.",
+  "jsonTab.importEmptyError": "Paste a Clipboard Item JSON before importing.",
 
   "notifications.copySuccess": "Copied \"{label}\" ({uid}) to Clipboard History.",
   "notifications.copyWarnings": "Copied with {count} warning(s): {summary}",

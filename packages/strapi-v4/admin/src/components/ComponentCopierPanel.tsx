@@ -161,8 +161,8 @@ export const ComponentCopierPanel: React.FC = () => {
           totalBlockCount={copier.copyableBlocks.length}
           lastError={copier.state.lastError}
           onSearchChange={copier.setSearchQuery}
-          onCopyBlock={(slotName, slotKind, index) => {
-            void copier.copyBlock(slotName, index, slotKind);
+          onCopyBlock={(slotName, slotKind, index, componentUid) => {
+            void copier.copyBlock(slotName, index, slotKind, componentUid);
           }}
           onClose={copier.closeModal}
         />

@@ -1,8 +1,7 @@
-import type {
-  ExternalMediaRef,
-  ExternalRef,
-  ExternalRelationRef,
-  RelationType,
+import {
+  isPlainObject,
+  validateExternalRef,
+  type ExternalRef,
 } from '@strapi-plugin-component-copier/core';
 import type { CopierService } from '../services/copier';
 import type {
@@ -11,56 +10,10 @@ import type {
   StrapiV4KoaContext,
 } from '../types';
 
-const VALID_RELATION_TYPES = new Set<RelationType>([
-  'oneToOne',
-  'oneToMany',
-  'manyToOne',
-  'manyToMany',
-]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isValidExternalRef(value: unknown): value is ExternalRef {
-  if (!isRecord(value)) {
-    return false;
-  }
-  const kind = value['kind'];
-  const path = value['path'];
-  if (typeof path !== 'string' || path.trim().length === 0) {
-    return false;
-  }
-
-  if (kind === 'media') {
-    const media = value as unknown as ExternalMediaRef;
-    return (
-      typeof media.multiple === 'boolean' &&
-      Array.isArray(media.ids) &&
-      media.ids.every((id) => typeof id === 'number' && Number.isFinite(id)) &&
-      Array.isArray(media.metadata)
-    );
-  }
-
-  if (kind === 'relation') {
-    const rel = value as unknown as ExternalRelationRef;
-    return (
-      typeof rel.targetUid === 'string' &&
-      rel.targetUid.trim().length > 0 &&
-      typeof rel.relationType === 'string' &&
-      VALID_RELATION_TYPES.has(rel.relationType) &&
-      typeof rel.isLocalizedTarget === 'boolean' &&
-      Array.isArray(rel.items)
-    );
-  }
-
-  return false;
-}
-
 export function parseResolveRequestBody(
   raw: unknown,
 ): { ok: true; data: ResolveReferencesRequestBody } | { ok: false; message: string } {
-  if (!isRecord(raw)) {
+  if (!isPlainObject(raw)) {
     return { ok: false, message: 'Request body must be a JSON object.' };
   }
 
@@ -84,11 +37,17 @@ export function parseResolveRequestBody(
       message: 'Field "targetLocale" must be a string or null when provided.',
     };
   }
-  if (!Array.isArray(externalRefs) || !externalRefs.every(isValidExternalRef)) {
+  if (!Array.isArray(externalRefs)) {
     return {
       ok: false,
       message: 'Field "externalRefs" must be an array of valid External Reference entries.',
     };
+  }
+  for (let i = 0; i < externalRefs.length; i += 1) {
+    const err = validateExternalRef(externalRefs[i], i);
+    if (err) {
+      return { ok: false, message: err };
+    }
   }
 
   return {
@@ -97,7 +56,7 @@ export function parseResolveRequestBody(
       targetModelUid,
       sourceLocale: sourceLocale ?? null,
       targetLocale: targetLocale ?? null,
-      externalRefs,
+      externalRefs: externalRefs as ExternalRef[],
     },
   };
 }

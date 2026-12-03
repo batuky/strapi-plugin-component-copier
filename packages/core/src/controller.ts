@@ -22,6 +22,7 @@ export interface CopyRequest {
   slotName: string;
   slotKind: SlotKind;
   index?: number;
+  componentUid?: string;
   locale: string | null;
   status?: DocumentStatus;
   sourceOrigin: string;
@@ -30,6 +31,7 @@ export interface CopyRequest {
 export interface CopyResponse {
   item: ClipboardItemV1;
   warnings: CopierWarning[];
+  maxHistoryItems?: number;
 }
 
 export interface ResolveRequest {
@@ -113,6 +115,7 @@ export interface CopierControllerState {
   modal: 'closed' | 'copy' | 'paste';
   searchQuery: string;
   history: ClipboardItemV1[];
+  maxHistoryItems: number;
   selectedClipId: string | null;
   selectedTargetSlot: string | null;
   placement: PastePlacement;
@@ -168,6 +171,7 @@ export interface CopierController {
     slotName: string;
     slotKind: SlotKind;
     index?: number;
+    componentUid?: string;
   }): Promise<CopyActionResult>;
   paste(overrides?: PasteOverrides): Promise<PasteOutcome>;
   pasteLatest(): Promise<PasteOutcome>;
@@ -176,6 +180,7 @@ export interface CopierController {
   deleteClip(clipId: string): void;
   clearHistory(): void;
   refreshHistory(): void;
+  setMaxHistoryItems(maxHistoryItems: number): void;
 }
 
 export function createCopierController(options: CopierControllerOptions): CopierController {
@@ -196,6 +201,7 @@ export function createCopierController(options: CopierControllerOptions): Copier
     modal: 'closed',
     searchQuery: '',
     history: initialHistory,
+    maxHistoryItems: historyStore.getMaxHistoryItems(),
     selectedClipId: initialHistory[0]?.clipId ?? null,
     selectedTargetSlot: null,
     placement: { mode: 'bottom' },
@@ -372,6 +378,7 @@ export function createCopierController(options: CopierControllerOptions): Copier
       slotName: string;
       slotKind: SlotKind;
       index?: number;
+      componentUid?: string;
     }): Promise<CopyActionResult> {
       const ctx = getContext();
       if (ctx.isCreatingEntry) {
@@ -388,10 +395,19 @@ export function createCopierController(options: CopierControllerOptions): Copier
           slotName: params.slotName,
           slotKind: params.slotKind,
           ...(params.index !== undefined ? { index: params.index } : {}),
+          ...(params.componentUid !== undefined ? { componentUid: params.componentUid } : {}),
           locale: ctx.currentLocale,
           ...(ctx.currentStatus !== undefined ? { status: ctx.currentStatus } : {}),
           sourceOrigin: currentOrigin,
         });
+
+        if (
+          typeof response.maxHistoryItems === 'number' &&
+          Number.isFinite(response.maxHistoryItems) &&
+          response.maxHistoryItems >= 1
+        ) {
+          historyStore.setMaxHistoryItems(response.maxHistoryItems);
+        }
 
         const added = historyStore.add(response.item);
         const combinedWarnings = [...response.warnings, ...added.warnings];
@@ -399,6 +415,7 @@ export function createCopierController(options: CopierControllerOptions): Copier
         emit({
           busy: 'idle',
           history: added.items,
+          maxHistoryItems: historyStore.getMaxHistoryItems(),
           selectedClipId: response.item.clipId,
           lastCopyResult: { item: response.item, warnings: combinedWarnings },
           lastWarnings: combinedWarnings,
@@ -651,6 +668,17 @@ export function createCopierController(options: CopierControllerOptions): Copier
       const stillExists = next.some((c) => c.clipId === state.selectedClipId);
       emit({
         history: next,
+        maxHistoryItems: historyStore.getMaxHistoryItems(),
+        selectedClipId: stillExists ? state.selectedClipId : (next[0]?.clipId ?? null),
+      });
+    },
+
+    setMaxHistoryItems(maxHistoryItems: number): void {
+      const next = historyStore.setMaxHistoryItems(maxHistoryItems);
+      const stillExists = next.some((c) => c.clipId === state.selectedClipId);
+      emit({
+        history: next,
+        maxHistoryItems: historyStore.getMaxHistoryItems(),
         selectedClipId: stillExists ? state.selectedClipId : (next[0]?.clipId ?? null),
       });
     },

@@ -1,5 +1,6 @@
 import {
   getComponentSlots,
+  isPlainObject,
   summarizeComponentForPicker,
   type AttributeSchema,
   type ComponentSchema,
@@ -35,10 +36,6 @@ export interface SourceSlotEntryItem {
     media: number;
     relations: number;
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function buildSchemaFromCMContext(
@@ -87,7 +84,7 @@ export function extractSourceSlotItems(
     const value = slotValues[slot.name];
 
     if (slot.kind === 'single') {
-      if (!isRecord(value)) {
+      if (!isPlainObject(value)) {
         continue;
       }
       const componentUid = slot.componentUids[0];
@@ -113,7 +110,7 @@ export function extractSourceSlotItems(
 
     for (let i = 0; i < value.length; i += 1) {
       const entry = value[i];
-      if (!isRecord(entry)) {
+      if (!isPlainObject(entry)) {
         continue;
       }
       const componentUid =

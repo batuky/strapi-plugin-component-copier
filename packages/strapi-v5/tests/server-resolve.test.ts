@@ -877,4 +877,96 @@ describe('Strapi v5 server adapter — POST /component-copier/resolve (Seam 2)',
       ]),
     );
   });
+
+  it('enforces Media Asset upload read RBAC before querying plugin::upload.file and runs sanitizedQuery.read before attaching server-built fields', async () => {
+    // 1. Denied upload permission must NOT query plugin::upload.file or leak file metadata
+    const deniedUpload = createFakeStrapi({
+      canReadModel: (modelUid) => modelUid !== 'plugin::upload.file',
+      uploadFiles: [
+        { id: 101, name: 'confidential.pdf', url: '/uploads/confidential.pdf', mime: 'application/pdf' },
+      ],
+    });
+    const deniedController = serverPlugin.controllers.copier({ strapi: deniedUpload.strapi as never });
+    const deniedCtx = createFakeCtx(
+      {
+        targetModelUid: 'api::page.page',
+        sourceLocale: 'en',
+        targetLocale: 'en',
+        targetStatus: 'draft',
+        externalRefs: [
+          {
+            kind: 'media',
+            path: 'cover',
+            multiple: false,
+            ids: [101],
+            metadata: [{ id: 101, name: 'confidential.pdf', url: '/uploads/confidential.pdf' }],
+          },
+        ],
+      },
+      {
+        can: (action: string) =>
+          action !== 'plugin::upload.read' && action !== 'plugin::upload.assets.download',
+      },
+    );
+
+    await deniedController.resolve(deniedCtx as never);
+    expect(deniedCtx.status).toBe(200);
+    expect(deniedUpload.dbQueryFindManyCalls).toHaveLength(0);
+    const deniedBody = deniedCtx.body as {
+      resolvedRefs: unknown[];
+      warnings: Array<{ code: string; path?: string }>;
+    };
+    expect(deniedBody.resolvedRefs).toEqual([]);
+    expect(deniedBody.warnings).toContainEqual(
+      expect.objectContaining({ code: 'MISSING_MEDIA_ASSET', path: 'cover' }),
+    );
+
+    // 2. sanitizedQuery.read in /resolve must NOT receive server-built fields
+    const queryCheck = createFakeStrapi({
+      documents: {
+        'api::article.article': [
+          {
+            id: 10,
+            documentId: 'art-1',
+            title: 'Article EN',
+            locale: 'en',
+            status: 'draft',
+            publishedAt: null,
+          },
+        ],
+      },
+    });
+    const queryCtrl = serverPlugin.controllers.copier({ strapi: queryCheck.strapi as never });
+    const queryCtx = createFakeCtx({
+      targetModelUid: 'api::page.page',
+      sourceLocale: 'en',
+      targetLocale: 'tr',
+      targetStatus: 'draft',
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredArticles',
+          targetUid: 'api::article.article',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          items: [{ id: 10, documentId: 'art-1', mainField: 'Article EN', locale: 'en' }],
+        },
+      ],
+    });
+
+    await queryCtrl.resolve(queryCtx as never);
+    expect(queryCtx.status).toBe(200);
+    expect(queryCheck.sanitizedQueryCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of queryCheck.sanitizedQueryCalls) {
+      expect(call.query).not.toHaveProperty('fields');
+      expect(call.query).not.toHaveProperty('populate');
+    }
+    expect(queryCheck.docFindManyCalls[0]?.params['fields']).toEqual([
+      'id',
+      'documentId',
+      'title',
+      'publishedAt',
+      'locale',
+    ]);
+  });
 });

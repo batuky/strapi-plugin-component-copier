@@ -1,6 +1,9 @@
 import {
+  isPlainObject,
   planExternalReferenceResolution,
   reconcileResolvedReferences,
+  resolveMainField,
+  toMediaAssetMetadata as toBaseMediaAssetMetadata,
   type CopierWarning,
   type ExternalRef,
   type MediaAssetMetadata,
@@ -48,10 +51,6 @@ const V4_MEDIA_RESOLVE_FIELDS = [
   'provider',
 ] as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function canReadMediaAssets(
   permissionCheckerService: StrapiV4PermissionCheckerService,
   userAbility: unknown,
@@ -75,18 +74,6 @@ function canReadMediaAssets(
   } catch {
     return false;
   }
-}
-
-function resolveModelMainField(modelDef: StrapiV4ModelDefinition): string | undefined {
-  if (modelDef.mainField) {
-    return modelDef.mainField;
-  }
-  for (const [attrName, attr] of Object.entries(modelDef.attributes ?? {})) {
-    if ((attr.type === 'string' || attr.type === 'uid') && !attr.private) {
-      return attrName;
-    }
-  }
-  return undefined;
 }
 
 function buildMinimalRelationFields(
@@ -115,36 +102,13 @@ interface V4MediaAssetMetadata extends MediaAssetMetadata {
   provider?: string;
 }
 
-function toMediaAssetMetadata(raw: Record<string, unknown>): V4MediaAssetMetadata | null {
-  const id = typeof raw['id'] === 'number' ? raw['id'] : Number(raw['id']);
-  if (!Number.isFinite(id)) {
+function toV4MediaAssetMetadata(raw: Record<string, unknown>): V4MediaAssetMetadata | null {
+  const base = toBaseMediaAssetMetadata(raw);
+  if (!base) {
     return null;
   }
 
-  const meta: V4MediaAssetMetadata = {
-    id,
-    name: typeof raw['name'] === 'string' ? raw['name'] : String(id),
-    url: typeof raw['url'] === 'string' ? raw['url'] : '',
-  };
-
-  if (typeof raw['mime'] === 'string') {
-    meta.mime = raw['mime'];
-  }
-  if (typeof raw['width'] === 'number' || raw['width'] === null) {
-    meta.width = raw['width'];
-  }
-  if (typeof raw['height'] === 'number' || raw['height'] === null) {
-    meta.height = raw['height'];
-  }
-  if (isRecord(raw['formats']) || raw['formats'] === null) {
-    meta.formats = raw['formats'];
-  }
-  if (typeof raw['alternativeText'] === 'string' || raw['alternativeText'] === null) {
-    meta.alternativeText = raw['alternativeText'];
-  }
-  if (typeof raw['caption'] === 'string' || raw['caption'] === null) {
-    meta.caption = raw['caption'];
-  }
+  const meta: V4MediaAssetMetadata = { ...base };
   if (typeof raw['hash'] === 'string') {
     meta.hash = raw['hash'];
   }
@@ -195,9 +159,9 @@ function toRelationTargetRefItem(
 
 function normalizeFindManyResult(raw: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(raw)) {
-    return raw.filter(isRecord);
+    return raw.filter(isPlainObject);
   }
-  if (isRecord(raw)) {
+  if (isPlainObject(raw)) {
     return [raw];
   }
   return [];
@@ -274,7 +238,7 @@ export async function resolveExternalReferences(
       fields: [...V4_MEDIA_RESOLVE_FIELDS],
     });
     for (const file of normalizeFindManyResult(rawFiles)) {
-      const meta = toMediaAssetMetadata(file);
+      const meta = toV4MediaAssetMetadata(file);
       if (meta) {
         mediaById[meta.id] = meta;
       }
@@ -302,7 +266,7 @@ export async function resolveExternalReferences(
 
     const isLocalized = relModelDef.pluginOptions?.i18n?.localized === true;
     const hasDraftAndPublish = relModelDef.options?.draftAndPublish !== false;
-    const mainFieldName = resolveModelMainField(relModelDef);
+    const mainFieldName = resolveMainField(relModelDef);
     const fields = buildMinimalRelationFields(relModelDef, mainFieldName, isLocalized);
     const needsLocaleLookup =
       isLocalized && Boolean(targetLocale) && (batch.requiresLocaleResolution || sourceLocale !== targetLocale);
@@ -335,7 +299,7 @@ export async function resolveExternalReferences(
 
       if (needsLocaleLookup && targetLocale && row['locale'] !== targetLocale) {
         const localizations = Array.isArray(row['localizations'])
-          ? row['localizations'].filter(isRecord)
+          ? row['localizations'].filter(isPlainObject)
           : [];
         const counterpart = localizations.find((loc) => loc['locale'] === targetLocale);
         if (counterpart && relChecker.can.read(counterpart)) {

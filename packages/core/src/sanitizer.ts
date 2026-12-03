@@ -2,7 +2,6 @@ import {
   DEFAULT_MAX_DEPTH,
   type ClipboardItemV1,
   type ComponentSchema,
-  type ContentTypeSchema,
   type CopierWarning,
   type DocumentStatus,
   type ExternalMediaRef,
@@ -15,6 +14,12 @@ import {
   type SlotKind,
   type StrapiMajor,
 } from './types';
+import {
+  deepClone,
+  isPlainObject,
+  resolveMainField,
+  toMediaAssetMetadata,
+} from './utils';
 
 export interface SanitizeComponentOptions {
   registry: SchemaRegistry;
@@ -68,24 +73,6 @@ const PREFERRED_PREVIEW_KEYS = [
   'slug',
 ];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => deepClone(item)) as unknown as T;
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    cloned[k] = deepClone(v);
-  }
-  return cloned as T;
-}
-
 function generateClipId(): string {
   const globalCrypto = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
   if (globalCrypto && typeof globalCrypto.randomUUID === 'function') {
@@ -106,10 +93,10 @@ function isToManyRelation(relationType: RelationType): boolean {
 }
 
 function unwrapRawEntity(raw: unknown): Record<string, unknown> | null {
-  if (!isRecord(raw)) {
+  if (!isPlainObject(raw)) {
     return null;
   }
-  if (isRecord(raw['attributes'])) {
+  if (isPlainObject(raw['attributes'])) {
     return {
       ...(raw['id'] !== undefined ? { id: raw['id'] } : {}),
       ...(raw['documentId'] !== undefined ? { documentId: raw['documentId'] } : {}),
@@ -123,7 +110,7 @@ function unwrapRawList(raw: unknown): Record<string, unknown>[] {
   if (raw === null || raw === undefined) {
     return [];
   }
-  const candidate = isRecord(raw) && 'data' in raw ? raw['data'] : raw;
+  const candidate = isPlainObject(raw) && 'data' in raw ? raw['data'] : raw;
   if (Array.isArray(candidate)) {
     const out: Record<string, unknown>[] = [];
     for (const entry of candidate) {
@@ -136,59 +123,6 @@ function unwrapRawList(raw: unknown): Record<string, unknown>[] {
   }
   const single = unwrapRawEntity(candidate);
   return single ? [single] : [];
-}
-
-function extractMediaMetadata(raw: Record<string, unknown>): MediaAssetMetadata | null {
-  const id = typeof raw['id'] === 'number' ? raw['id'] : Number(raw['id']);
-  if (!Number.isFinite(id)) {
-    return null;
-  }
-
-  const meta: MediaAssetMetadata = {
-    id,
-    name: typeof raw['name'] === 'string' ? raw['name'] : String(id),
-    url: typeof raw['url'] === 'string' ? raw['url'] : '',
-  };
-
-  if (typeof raw['mime'] === 'string') {
-    meta.mime = raw['mime'];
-  }
-  if (raw['width'] !== undefined) {
-    meta.width = typeof raw['width'] === 'number' || raw['width'] === null ? raw['width'] : null;
-  }
-  if (raw['height'] !== undefined) {
-    meta.height = typeof raw['height'] === 'number' || raw['height'] === null ? raw['height'] : null;
-  }
-  if (raw['formats'] !== undefined) {
-    meta.formats = isRecord(raw['formats']) ? deepClone(raw['formats']) : null;
-  }
-  if (raw['alternativeText'] !== undefined) {
-    meta.alternativeText =
-      typeof raw['alternativeText'] === 'string' || raw['alternativeText'] === null
-        ? raw['alternativeText']
-        : null;
-  }
-  if (raw['caption'] !== undefined) {
-    meta.caption =
-      typeof raw['caption'] === 'string' || raw['caption'] === null ? raw['caption'] : null;
-  }
-
-  return meta;
-}
-
-function resolveTargetMainFieldName(targetSchema: ContentTypeSchema | undefined): string | undefined {
-  if (!targetSchema) {
-    return undefined;
-  }
-  if (targetSchema.mainField) {
-    return targetSchema.mainField;
-  }
-  for (const [attrName, attr] of Object.entries(targetSchema.attributes)) {
-    if ((attr.type === 'string' || attr.type === 'uid') && !attr.private) {
-      return attrName;
-    }
-  }
-  return undefined;
 }
 
 function extractRelationTargetItem(
@@ -349,7 +283,7 @@ function sanitizeComponentTree(
       const metadata: MediaAssetMetadata[] = [];
       const ids: number[] = [];
       for (const mediaRaw of rawItems) {
-        const meta = extractMediaMetadata(mediaRaw);
+        const meta = toMediaAssetMetadata(mediaRaw);
         if (meta) {
           ids.push(meta.id);
           metadata.push(meta);
@@ -379,7 +313,7 @@ function sanitizeComponentTree(
       }
 
       const targetSchema = ctx.registry.contentTypes[attr.target];
-      const mainFieldName = resolveTargetMainFieldName(targetSchema);
+      const mainFieldName = resolveMainField(targetSchema);
       const isLocalizedTarget = targetSchema?.pluginOptions?.i18n?.localized === true;
       const rawItems = unwrapRawList(rawVal);
       const items: RelationTargetRefItem[] = [];
@@ -441,7 +375,7 @@ function sanitizeComponentTree(
         const sanitizedList: Record<string, unknown>[] = [];
         for (let i = 0; i < list.length; i += 1) {
           const entry = list[i];
-          if (isRecord(entry)) {
+          if (isPlainObject(entry)) {
             ctx.counts.nested += 1;
             sanitizedList.push(
               sanitizeComponentTree(
@@ -456,7 +390,7 @@ function sanitizeComponentTree(
           }
         }
         sanitized[attrName] = sanitizedList;
-      } else if (isRecord(rawVal)) {
+      } else if (isPlainObject(rawVal)) {
         ctx.counts.nested += 1;
         sanitized[attrName] = sanitizeComponentTree(
           ctx,

@@ -45,6 +45,7 @@ export function CopyModal({ copier }: CopyModalProps) {
       slotName: item.slotName,
       slotKind: item.slotKind,
       ...(item.index !== undefined ? { index: item.index } : {}),
+      ...(item.slotKind === 'dynamiczone' ? { componentUid: item.componentUid } : {}),
     });
     if (result.ok) {
       closeModal();

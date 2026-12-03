@@ -963,4 +963,147 @@ describe('Strapi v4 Admin Seam 3 — Single & Repeatable Slots, Clipboard Histor
     expect(within(dialog).getByRole('tab', { name: /JSON Aktarımı/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('checkbox', { name: /üzerine yazmayı onayla/i })).toBeInTheDocument();
   });
+
+  it('makes zero HTTP calls on Edit View load, lazily loads GET /component-copier/config once on user interaction, enforces custom maxHistoryItems for JSON Import & Copy, and maintains Glossary-compliant en/tr translation parity', async () => {
+    // 1. Glossary compliance & 100% en/tr key parity
+    expect(Object.keys(trMessages).sort()).toEqual(Object.keys(enMessages).sort());
+    const avoidedTerms = [
+      /\bpayload\b/i,
+      /\bcopied block\b/i,
+      /\bsnippet\b/i,
+      /\borigin page\b/i,
+      /\bdestination page\b/i,
+      /\bsource record\b/i,
+      /\btarget record\b/i,
+      /\bfield container\b/i,
+      /\bcomponent field\b/i,
+      /\bclipboard stack\b/i,
+      /\bforeign key\b/i,
+      /\bdrop target\b/i,
+      /\binsert mode\b/i,
+      /\bschema error\b/i,
+      /\bversion mismatch\b/i,
+    ];
+    for (const [key, value] of Object.entries(enMessages)) {
+      for (const pattern of avoidedTerms) {
+        expect(value, `v4 en.json key "${key}" matched avoided Glossary term ${pattern}`).not.toMatch(
+          pattern,
+        );
+      }
+    }
+
+    // 2. Zero idle calls on Edit View mount
+    const user = userEvent.setup();
+    mockFetchClient.get.mockResolvedValue({ data: { maxHistoryItems: 3 } });
+
+    const seeded: ClipboardItemV1[] = [1, 2, 3, 4].map((idx) => ({
+      schemaVersion: 1,
+      clipId: `clip-seed-${idx}`,
+      copiedAt: `2026-12-03T10:0${idx}:00.000Z`,
+      strapiMajor: 4,
+      sourceOrigin: window.location.origin,
+      sourceModelUid: 'api::page.page',
+      sourceSlot: 'contentSections',
+      sourceSlotKind: 'dynamiczone',
+      sourceLocale: 'en',
+      componentUid: 'sections.hero',
+      previewLabel: `Seeded Hero ${idx}`,
+      counts: { nested: 0, media: 0, relations: 0 },
+      data: { heading: `Seeded Hero ${idx}` },
+      externalRefs: [],
+    }));
+    window.localStorage.setItem(
+      'strapi-plugin-component-copier:history:v1',
+      JSON.stringify(seeded),
+    );
+
+    setupEditViewContext({
+      modifiedData: {
+        id: 100,
+        shortName: 'Config Page',
+        contentSections: [{ id: 1, __component: 'sections.hero', heading: 'Live Hero' }],
+      },
+    });
+
+    renderPanel('en');
+    expect(mockFetchClient.get).not.toHaveBeenCalled();
+    expect(mockFetchClient.post).not.toHaveBeenCalled();
+
+    // 3. Opening Paste modal lazily fetches /component-copier/config once and trims history to 3
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    await waitFor(() => {
+      expect(mockFetchClient.get).toHaveBeenCalledTimes(1);
+      expect(mockFetchClient.get).toHaveBeenCalledWith('/component-copier/config');
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByText(/Clipboard History \(3 \/ 3\)/i)).toBeInTheDocument();
+    });
+    expect(within(dialog).queryByText('Seeded Hero 4')).not.toBeInTheDocument();
+
+    // 4. JSON Import respects custom maxHistoryItems = 3 (evicts oldest FIFO)
+    await user.click(within(dialog).getByRole('tab', { name: /JSON Exchange/i }));
+    const importedClip: ClipboardItemV1 = {
+      schemaVersion: 1,
+      clipId: 'clip-imported-5',
+      copiedAt: '2026-12-03T11:00:00.000Z',
+      strapiMajor: 4,
+      sourceOrigin: window.location.origin,
+      sourceModelUid: 'api::page.page',
+      sourceSlot: 'contentSections',
+      sourceSlotKind: 'dynamiczone',
+      sourceLocale: 'en',
+      componentUid: 'sections.hero',
+      previewLabel: 'Imported Hero 5',
+      counts: { nested: 0, media: 0, relations: 0 },
+      data: { heading: 'Imported Hero 5' },
+      externalRefs: [],
+    };
+    const importTextarea = within(dialog).getByLabelText(/Import Clipboard Item JSON/i);
+    await user.click(importTextarea);
+    await user.paste(JSON.stringify(importedClip));
+    await user.click(within(dialog).getByRole('button', { name: /Import JSON/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText(/Clipboard History \(3 \/ 3\)/i)).toBeInTheDocument();
+    });
+    const afterImport = JSON.parse(
+      window.localStorage.getItem('strapi-plugin-component-copier:history:v1') ?? '[]',
+    ) as ClipboardItemV1[];
+    expect(afterImport.map((c) => c.clipId)).toEqual([
+      'clip-imported-5',
+      'clip-seed-1',
+      'clip-seed-2',
+    ]);
+
+    // 5. Closing and opening Copy modal does NOT re-fetch /config (once per session) and Copy honors maxHistoryItems = 3
+    await user.click(within(dialog).getByRole('button', { name: /^Close$/i }));
+    mockFetchClient.post.mockResolvedValueOnce({
+      data: {
+        item: {
+          ...importedClip,
+          clipId: 'clip-copied-6',
+          previewLabel: 'Copied Hero 6',
+        },
+        warnings: [],
+        maxHistoryItems: 3,
+      },
+    });
+    await user.click(screen.getByRole('button', { name: /Copy Component/i }));
+    const copyDialog = await screen.findByRole('dialog');
+    await user.click(within(copyDialog).getByRole('button', { name: /^Copy$/i }));
+
+    await waitFor(() => {
+      const afterCopy = JSON.parse(
+        window.localStorage.getItem('strapi-plugin-component-copier:history:v1') ?? '[]',
+      ) as ClipboardItemV1[];
+      expect(afterCopy.map((c) => c.clipId)).toEqual([
+        'clip-copied-6',
+        'clip-imported-5',
+        'clip-seed-1',
+      ]);
+    });
+    expect(mockFetchClient.get).toHaveBeenCalledTimes(1);
+  });
 });

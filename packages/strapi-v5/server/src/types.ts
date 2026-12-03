@@ -76,6 +76,7 @@ export interface CopyEndpointBody {
   slotName: string;
   slotKind: SlotKind;
   index?: number;
+  componentUid?: string;
   locale?: string | null;
   status?: DocumentStatus;
   sourceOrigin: string;

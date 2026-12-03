@@ -697,4 +697,90 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/copy', () => {
     expect(body.item.componentUid).toBe('meta.metadata');
     expect(body.item.data['metaTitle']).toBe('Anasayfa');
   });
+
+  it('exposes authenticated GET /config returning maxHistoryItems, includes maxHistoryItems in /copy response, and narrows Dynamic Zone populate when componentUid hint is provided (with fallback on stale hint)', async () => {
+    expect(serverPlugin.routes.admin.routes).toContainEqual(
+      expect.objectContaining({
+        method: 'GET',
+        path: '/config',
+        handler: 'copier.config',
+        config: expect.objectContaining({
+          policies: expect.arrayContaining(['admin::isAuthenticatedAdmin']),
+        }),
+      }),
+    );
+
+    const runtime = createFakeStrapiV4Runtime({
+      pluginConfig: { maxHistoryItems: 3 },
+      entries: {
+        'api::page.page': {
+          77: {
+            id: 77,
+            locale: 'en',
+            contentSections: [
+              { id: 1, __component: 'sections.hero', heading: 'Hinted Hero' },
+              { id: 2, __component: 'sections.blog-slider', title: 'Persisted Slider' },
+            ],
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime) as unknown as {
+      config: (ctx: unknown) => Promise<void>;
+      copy: (ctx: unknown) => Promise<void>;
+    };
+
+    // Unauthenticated config call -> 403
+    const unauthCtx = createFakeKoaContext(undefined, { userAbility: undefined });
+    await ctrl.config(unauthCtx);
+    expect(unauthCtx.status).toBe(403);
+
+    // Authenticated config call -> returns overridden maxHistoryItems
+    const cfgCtx = createFakeKoaContext(undefined);
+    await ctrl.config(cfgCtx);
+    expect(cfgCtx.status).toBe(200);
+    expect(cfgCtx.body).toEqual({ maxHistoryItems: 3 });
+
+    // Matching componentUid hint narrows DZ populate to ONLY sections.hero (1 query)
+    const hintedCtx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 77,
+      slotName: 'contentSections',
+      slotKind: 'dynamiczone',
+      index: 0,
+      componentUid: 'sections.hero',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(hintedCtx);
+    expect(hintedCtx.status).toBe(200);
+    expect(runtime.findOneCalls).toHaveLength(1);
+    const hintedOn = (
+      (runtime.findOneCalls[0]!.params['populate'] as Record<string, { on: Record<string, unknown> }>)
+        .contentSections!.on
+    );
+    expect(Object.keys(hintedOn)).toEqual(['sections.hero']);
+    expect((hintedCtx.body as { maxHistoryItems?: number }).maxHistoryItems).toBe(3);
+
+    // Stale componentUid hint (e.g. unsaved form reorder) re-fetches using persisted __component
+    const staleHintCtx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 77,
+      slotName: 'contentSections',
+      slotKind: 'dynamiczone',
+      index: 1,
+      componentUid: 'sections.hero',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(staleHintCtx);
+    expect(staleHintCtx.status).toBe(200);
+    expect(runtime.findOneCalls).toHaveLength(3);
+    const fallbackOn = (
+      (runtime.findOneCalls[2]!.params['populate'] as Record<string, { on: Record<string, unknown> }>)
+        .contentSections!.on
+    );
+    expect(Object.keys(fallbackOn)).toEqual(['sections.blog-slider']);
+    expect((staleHintCtx.body as { item: ClipboardItemV1 }).item.componentUid).toBe(
+      'sections.blog-slider',
+    );
+  });
 });

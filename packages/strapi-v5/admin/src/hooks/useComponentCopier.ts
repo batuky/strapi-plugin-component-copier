@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  createBrowserStorageAdapter,
   createClipboardHistoryStore,
   createCopierController,
   DEFAULT_MAX_HISTORY_ITEMS,
@@ -53,40 +54,6 @@ export interface UseComponentCopierOptions {
   maxHistoryItems?: number;
 }
 
-function createBrowserStorageAdapter(): StorageAdapter {
-  const memory = new Map<string, string>();
-  return {
-    getItem(key: string): string | null {
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          return window.localStorage.getItem(key);
-        }
-      } catch {
-        // Fallback to memory when storage is blocked
-      }
-      return memory.get(key) ?? null;
-    },
-    setItem(key: string, value: string): void {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(key, value);
-        return;
-      }
-      memory.set(key, value);
-    },
-    removeItem(key: string): void {
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.removeItem(key);
-          return;
-        }
-      } catch {
-        // ignore
-      }
-      memory.delete(key);
-    },
-  };
-}
-
 function getDefaultOrigin(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin;
@@ -100,10 +67,12 @@ export interface TargetSlotExistingItem {
 }
 
 export function useComponentCopier(options: UseComponentCopierOptions) {
-  const { panelProps, storage, currentOrigin, maxHistoryItems = DEFAULT_MAX_HISTORY_ITEMS } = options;
+  const { panelProps, storage, currentOrigin } = options;
+  const hasExplicitMaxHistory = options.maxHistoryItems !== undefined;
+  const initialMaxHistoryItems = options.maxHistoryItems ?? DEFAULT_MAX_HISTORY_ITEMS;
 
   const intl = useIntl();
-  const { post } = useFetchClient();
+  const { get, post } = useFetchClient();
   const { toggleNotification } = useNotification();
   const cmContext = unstable_useContentManagerContext() as {
     model?: string;
@@ -171,6 +140,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   const contextRef = React.useRef<{
     getEntryContext: () => CopierEntryContext;
     documentId: string | undefined;
+    get: typeof get;
     post: typeof post;
     onChange: typeof onChange;
     addFieldRow: typeof addFieldRow;
@@ -186,6 +156,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       slotValues: readCurrentSlotValues(),
     }),
     documentId,
+    get,
     post,
     onChange,
     addFieldRow,
@@ -203,6 +174,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       slotValues: readCurrentSlotValues(),
     }),
     documentId,
+    get,
     post,
     onChange,
     addFieldRow,
@@ -212,7 +184,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   if (!controllerRef.current) {
     const historyStore = createClipboardHistoryStore({
       storage: storage ?? createBrowserStorageAdapter(),
-      maxHistoryItems,
+      maxHistoryItems: initialMaxHistoryItems,
     });
 
     controllerRef.current = createCopierController({
@@ -229,6 +201,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
             slotName: request.slotName,
             slotKind: request.slotKind,
             ...(request.index !== undefined ? { index: request.index } : {}),
+            ...(request.componentUid !== undefined ? { componentUid: request.componentUid } : {}),
             locale: request.locale,
             ...(request.status !== undefined ? { status: request.status } : {}),
             sourceOrigin: request.sourceOrigin,
@@ -236,6 +209,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
           return response.data as {
             item: ClipboardItemV1;
             warnings: CopierControllerState['lastWarnings'];
+            maxHistoryItems?: number;
           };
         },
         async resolveReferences(request) {
@@ -292,8 +266,31 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   }
 
   const controller = controllerRef.current;
+  const configLoadedRef = React.useRef(false);
 
   const [state, setState] = React.useState<CopierControllerState>(() => controller.getState());
+
+  const ensureConfigLoaded = React.useCallback(() => {
+    if (hasExplicitMaxHistory || configLoadedRef.current) {
+      return;
+    }
+    configLoadedRef.current = true;
+    const getFn = contextRef.current.get;
+    if (typeof getFn !== 'function') {
+      return;
+    }
+    void Promise.resolve(getFn('/component-copier/config'))
+      .then((response) => {
+        const data = (response as { data?: { maxHistoryItems?: number } } | undefined)?.data;
+        const configured = data?.maxHistoryItems;
+        if (typeof configured === 'number' && Number.isInteger(configured) && configured >= 1) {
+          controller.setMaxHistoryItems(configured);
+        }
+      })
+      .catch(() => {
+        // Keep default maxHistoryItems if config endpoint is unavailable
+      });
+  }, [controller, hasExplicitMaxHistory]);
 
   React.useEffect(() => {
     setState(controller.getState());
@@ -385,7 +382,13 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   );
 
   const copySlotItem = React.useCallback(
-    async (params: { slotName: string; slotKind: SlotKind; index?: number }): Promise<CopyActionResult> => {
+    async (params: {
+      slotName: string;
+      slotKind: SlotKind;
+      index?: number;
+      componentUid?: string;
+    }): Promise<CopyActionResult> => {
+      ensureConfigLoaded();
       const result = await controller.copySlotItem(params);
       if (result.ok) {
         toggleNotification({
@@ -415,7 +418,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       }
       return result;
     },
-    [controller, intl, toggleNotification],
+    [controller, ensureConfigLoaded, intl, toggleNotification],
   );
 
   const notifyPasteOutcome = React.useCallback(
@@ -470,13 +473,14 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   );
 
   const pasteLatest = React.useCallback(async (): Promise<PasteOutcome> => {
+    ensureConfigLoaded();
     const outcome = await controller.pasteLatest();
     if (!outcome.ok && (outcome.reason === 'TARGET_SLOT_REQUIRED' || outcome.reason === 'OVERWRITE_CONFIRMATION_REQUIRED')) {
       controller.openPasteModal();
     }
     notifyPasteOutcome(outcome);
     return outcome;
-  }, [controller, notifyPasteOutcome]);
+  }, [controller, ensureConfigLoaded, notifyPasteOutcome]);
 
   const importClipJson = React.useCallback(
     (json: string) => {
@@ -500,11 +504,25 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       }
       return result;
     },
-    [controller, intl, toggleNotification],
+    [controller, ensureConfigLoaded, intl, toggleNotification],
+  );
+
+  const openCopyModal = React.useCallback(() => {
+    ensureConfigLoaded();
+    controller.openCopyModal();
+  }, [controller, ensureConfigLoaded]);
+
+  const openPasteModal = React.useCallback(
+    (clipId?: string) => {
+      ensureConfigLoaded();
+      controller.openPasteModal(clipId);
+    },
+    [controller, ensureConfigLoaded],
   );
 
   return {
     state,
+    maxHistoryItems: state.maxHistoryItems,
     copyAvailability,
     sourceSlots,
     selectedClip,
@@ -515,8 +533,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     isSelectedClipCrossLocale,
     currentLocale,
     currentOrigin: resolvedOrigin,
-    openCopyModal: () => controller.openCopyModal(),
-    openPasteModal: (clipId?: string) => controller.openPasteModal(clipId),
+    openCopyModal,
+    openPasteModal,
     closeModal: () => controller.closeModal(),
     setSearchQuery: (query: string) => controller.setSearchQuery(query),
     selectClip: (clipId: string) => controller.selectClip(clipId),

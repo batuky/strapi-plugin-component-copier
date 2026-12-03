@@ -1,5 +1,8 @@
 import {
   applyExternalRefsToData,
+  deepClone,
+  isPlainObject,
+  resolveMainField,
   type ExternalMediaRef,
   type ExternalRef,
   type ExternalRelationRef,
@@ -18,24 +21,6 @@ export interface FormatV5ComponentOptions {
   targetMainFields?: Record<string, string>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((entry) => deepClone(entry)) as unknown as T;
-  }
-  const copy: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    copy[key] = deepClone(val);
-  }
-  return copy as T;
-}
-
 /**
  * Generates a unique fractional-indexing key strictly after all existing keys
  * in a Strapi v5 Content Manager Dynamic Zone or Repeatable Component array.
@@ -44,7 +29,7 @@ export function generateNextV5TempKey(existingList: unknown): string {
   const existingKeys = new Set<string>();
   if (Array.isArray(existingList)) {
     for (const item of existingList) {
-      if (isRecord(item) && typeof item['__temp_key__'] === 'string' && item['__temp_key__'].length > 0) {
+      if (isPlainObject(item) && typeof item['__temp_key__'] === 'string' && item['__temp_key__'].length > 0) {
         existingKeys.add(item['__temp_key__']);
       }
     }
@@ -72,19 +57,7 @@ function resolveMainFieldName(
   if (targetMainFields && typeof targetMainFields[targetUid] === 'string' && targetMainFields[targetUid].length > 0) {
     return targetMainFields[targetUid];
   }
-  const targetSchema = registry.contentTypes[targetUid];
-  if (!targetSchema) {
-    return undefined;
-  }
-  if (targetSchema.mainField) {
-    return targetSchema.mainField;
-  }
-  for (const [attrName, attr] of Object.entries(targetSchema.attributes)) {
-    if ((attr.type === 'string' || attr.type === 'uid') && !attr.private) {
-      return attrName;
-    }
-  }
-  return undefined;
+  return resolveMainField(registry.contentTypes[targetUid]);
 }
 
 function sanitizeMediaObjectForV5(item: Record<string, unknown>): Record<string, unknown> {
@@ -182,13 +155,13 @@ function prepareV5ComponentTree(
     if (attr.type === 'component') {
       if (attr.repeatable) {
         const list = Array.isArray(val) ? val : [];
-        const validItems = list.filter((entry): entry is Record<string, unknown> => isRecord(entry));
+        const validItems = list.filter((entry): entry is Record<string, unknown> => isPlainObject(entry));
         const nestedKeys = generateNKeysBetween(null, null, validItems.length);
         out[key] = validItems.map((entry, idx) => ({
           ...prepareV5ComponentTree(registry, attr.component, entry),
           __temp_key__: nestedKeys[idx] ?? `a${idx}`,
         }));
-      } else if (isRecord(val)) {
+      } else if (isPlainObject(val)) {
         out[key] = prepareV5ComponentTree(registry, attr.component, val);
       } else {
         out[key] = null;
@@ -197,7 +170,7 @@ function prepareV5ComponentTree(
     }
 
     if (attr.type === 'relation') {
-      if (isRecord(val) && Array.isArray(val['connect']) && Array.isArray(val['disconnect'])) {
+      if (isPlainObject(val) && Array.isArray(val['connect']) && Array.isArray(val['disconnect'])) {
         out[key] = deepClone(val);
       } else {
         out[key] = { connect: [], disconnect: [] };
@@ -209,7 +182,7 @@ function prepareV5ComponentTree(
       if (attr.multiple) {
         out[key] = Array.isArray(val) ? deepClone(val) : [];
       } else {
-        out[key] = isRecord(val) ? deepClone(val) : null;
+        out[key] = isPlainObject(val) ? deepClone(val) : null;
       }
       continue;
     }
