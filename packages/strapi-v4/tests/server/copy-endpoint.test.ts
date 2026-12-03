@@ -433,4 +433,167 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/copy', () => {
       }),
     );
   });
+
+  it('copies a top-level Single Component (metadata) with targeted single-slot populate and returns 404 when empty', async () => {
+    const runtime = createFakeStrapiV4Runtime({
+      entries: {
+        'api::page.page': {
+          21: {
+            id: 21,
+            locale: 'en',
+            shortName: 'Pricing Page',
+            metadata: {
+              id: 301,
+              __temp_key__: 0,
+              metaTitle: 'Pricing — Example',
+              metaDescription: 'Transparent plans for every team.',
+              shareImage: {
+                id: 88,
+                name: 'og-pricing.png',
+                url: '/uploads/og-pricing.png',
+                mime: 'image/png',
+                width: 1200,
+                height: 630,
+              },
+            },
+          },
+          22: {
+            id: 22,
+            locale: 'en',
+            shortName: 'Empty Metadata Page',
+            metadata: null,
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime);
+
+    const ctx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 21,
+      slotName: 'metadata',
+      slotKind: 'single',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(runtime.findOneCalls).toHaveLength(1);
+    const populateArg = runtime.findOneCalls[0]!.params['populate'] as Record<string, unknown>;
+    expect(Object.keys(populateArg)).toEqual(['metadata']);
+    expect(populateArg).not.toHaveProperty('contentSections');
+    expect(populateArg).not.toHaveProperty('highlights');
+
+    const response = ctx.body as { item: ClipboardItemV1; warnings: CopierWarning[] };
+    expect(response.item.sourceSlot).toBe('metadata');
+    expect(response.item.sourceSlotKind).toBe('single');
+    expect(response.item.componentUid).toBe('meta.metadata');
+    expect(response.item.previewLabel).toBe('Pricing — Example');
+    expect(response.item.counts).toEqual({ nested: 0, media: 1, relations: 0 });
+    expect(response.item.data).toEqual({
+      metaTitle: 'Pricing — Example',
+      metaDescription: 'Transparent plans for every team.',
+      shareImage: null,
+    });
+    expect(response.item.externalRefs).toHaveLength(1);
+    expect(response.item.externalRefs[0]).toMatchObject({
+      kind: 'media',
+      path: 'shareImage',
+      multiple: false,
+      ids: [88],
+    });
+
+    // Empty Single Component slot -> 404
+    const ctxEmpty = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 22,
+      slotName: 'metadata',
+      slotKind: 'single',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(ctxEmpty as never);
+    expect(ctxEmpty.status).toBe(404);
+
+    // Mismatched slotKind ('repeatable' on a single slot) -> 404
+    const ctxMismatch = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 21,
+      slotName: 'metadata',
+      slotKind: 'repeatable',
+      index: 0,
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(ctxMismatch as never);
+    expect(ctxMismatch.status).toBe(404);
+  });
+
+  it('copies an individual item from a top-level Repeatable Component slot and returns 404 for invalid/out-of-bounds index', async () => {
+    const runtime = createFakeStrapiV4Runtime({
+      entries: {
+        'api::page.page': {
+          31: {
+            id: 31,
+            locale: 'tr',
+            shortName: 'Features Page',
+            highlights: [
+              { id: 401, __temp_key__: 0, label: 'Uptime', metric: 99 },
+              { id: 402, __temp_key__: 1, label: 'Customers', metric: 15000 },
+            ],
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime);
+
+    const ctx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 31,
+      slotName: 'highlights',
+      slotKind: 'repeatable',
+      index: 1,
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(runtime.findOneCalls).toHaveLength(1);
+    const populateArg = runtime.findOneCalls[0]!.params['populate'] as Record<string, unknown>;
+    expect(Object.keys(populateArg)).toEqual(['highlights']);
+    expect(populateArg).not.toHaveProperty('contentSections');
+    expect(populateArg).not.toHaveProperty('metadata');
+
+    const response = ctx.body as { item: ClipboardItemV1; warnings: CopierWarning[] };
+    expect(response.item.sourceSlot).toBe('highlights');
+    expect(response.item.sourceSlotKind).toBe('repeatable');
+    expect(response.item.componentUid).toBe('elements.highlight');
+    expect(response.item.previewLabel).toBe('Customers');
+    expect(response.item.sourceLocale).toBe('tr');
+    expect(response.item.data).toEqual({
+      label: 'Customers',
+      metric: 15000,
+    });
+
+    // Out-of-bounds repeatable index -> 404
+    const ctxOob = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 31,
+      slotName: 'highlights',
+      slotKind: 'repeatable',
+      index: 3,
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(ctxOob as never);
+    expect(ctxOob.status).toBe(404);
+
+    // Missing repeatable index -> 404
+    const ctxNoIndex = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 31,
+      slotName: 'highlights',
+      slotKind: 'repeatable',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(ctxNoIndex as never);
+    expect(ctxNoIndex.status).toBe(404);
+  });
 });

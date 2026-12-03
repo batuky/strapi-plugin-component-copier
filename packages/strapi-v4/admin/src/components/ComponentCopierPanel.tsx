@@ -14,6 +14,7 @@ import { useComponentCopier } from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
 import { getTrad } from '../utils/trad';
 import { CopyComponentModal } from './CopyComponentModal';
+import { PasteWarningsSummary } from './ExternalRefWarnings';
 import { PasteComponentModal } from './PasteComponentModal';
 
 export const ComponentCopierPanel: React.FC = () => {
@@ -103,6 +104,34 @@ export const ComponentCopierPanel: React.FC = () => {
           </Flex>
         )}
 
+        {copier.latestClip && (
+          <Button
+            variant="default"
+            fullWidth
+            startIcon={<Download />}
+            loading={copier.state.busy === 'resolving' || copier.state.busy === 'pasting'}
+            disabled={copier.state.busy !== 'idle'}
+            onClick={() => {
+              const latestId = copier.latestClip?.clipId;
+              void copier.pasteLatest().then((outcome) => {
+                if (
+                  !outcome.ok &&
+                  latestId &&
+                  (outcome.reason === 'OVERWRITE_CONFIRMATION_REQUIRED' ||
+                    outcome.reason === 'TARGET_SLOT_REQUIRED')
+                ) {
+                  copier.openPasteModal(latestId);
+                }
+              });
+            }}
+          >
+            {formatMessage({
+              id: getTrad('panel.pasteLatestButton'),
+              defaultMessage: enMessages['panel.pasteLatestButton'],
+            })}
+          </Button>
+        )}
+
         <Button
           variant="tertiary"
           fullWidth
@@ -114,6 +143,13 @@ export const ComponentCopierPanel: React.FC = () => {
             defaultMessage: enMessages['panel.pasteButton'],
           })}
         </Button>
+
+        {copier.activeWarnings.length > 0 && (
+          <PasteWarningsSummary
+            warnings={copier.activeWarnings}
+            onClose={copier.dismissWarnings}
+          />
+        )}
       </Flex>
 
       {copier.state.modal === 'copy' && (
@@ -121,12 +157,12 @@ export const ComponentCopierPanel: React.FC = () => {
           isDirty={copier.isDirty}
           isCopying={copier.state.busy === 'copying'}
           searchQuery={copier.state.searchQuery}
-          blocks={copier.filteredDynamicZoneBlocks}
-          totalBlockCount={copier.dynamicZoneBlocks.length}
+          blocks={copier.filteredCopyableBlocks}
+          totalBlockCount={copier.copyableBlocks.length}
           lastError={copier.state.lastError}
           onSearchChange={copier.setSearchQuery}
-          onCopyBlock={(slotName, index) => {
-            void copier.copyBlock(slotName, index, 'dynamiczone');
+          onCopyBlock={(slotName, slotKind, index) => {
+            void copier.copyBlock(slotName, index, slotKind);
           }}
           onClose={copier.closeModal}
         />
@@ -134,15 +170,27 @@ export const ComponentCopierPanel: React.FC = () => {
 
       {copier.state.modal === 'paste' && (
         <PasteComponentModal
+          history={copier.state.history}
+          maxHistoryItems={copier.maxHistoryItems}
+          historyCompatibility={copier.historyCompatibility}
           selectedClip={copier.selectedClip}
+          driftPreview={copier.selectedClipDrift}
+          crossOriginPreview={copier.crossOriginPreview}
           compatibleSlots={copier.compatibleSlots}
           selectedTargetSlot={copier.state.selectedTargetSlot}
           targetSlotItems={copier.targetSlotItems}
           placement={copier.state.placement}
+          confirmOverwrite={copier.state.confirmOverwrite}
           isBusy={copier.state.busy === 'resolving' || copier.state.busy === 'pasting'}
           lastError={copier.state.lastError}
+          onSelectClip={copier.selectClip}
+          onDeleteClip={copier.deleteClip}
+          onClearHistory={copier.clearHistory}
+          onExportJson={copier.exportClipJson}
+          onImportJson={copier.importClipJson}
           onSelectTargetSlot={copier.selectTargetSlot}
           onPlacementChange={copier.setPlacement}
+          onConfirmOverwriteChange={copier.setConfirmOverwrite}
           onPaste={() => {
             void copier.pasteSelected();
           }}

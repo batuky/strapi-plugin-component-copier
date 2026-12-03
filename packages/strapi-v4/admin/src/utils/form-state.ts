@@ -1,8 +1,10 @@
 import type {
   ComponentSchema,
+  ExternalRef,
   SchemaRegistry,
   SlotKind,
 } from '@strapi-plugin-component-copier/core';
+import { hydrateV4ExternalRefs } from './external-refs';
 
 const STRIPPED_METADATA_KEYS = new Set([
   'id',
@@ -185,6 +187,8 @@ export interface FormatComponentForV4FormOptions {
   componentUid: string;
   slotKind: SlotKind;
   data: Record<string, unknown>;
+  resolvedRefs?: ExternalRef[];
+  componentMetadatas?: Record<string, Record<string, unknown>>;
   modifiedSlotValue: unknown;
   initialSlotValue: unknown;
 }
@@ -192,17 +196,36 @@ export interface FormatComponentForV4FormOptions {
 export function formatComponentForV4Form(
   options: FormatComponentForV4FormOptions,
 ): Record<string, unknown> {
-  const { registry, componentUid, slotKind, data, modifiedSlotValue, initialSlotValue } = options;
+  const {
+    registry,
+    componentUid,
+    slotKind,
+    data,
+    resolvedRefs = [],
+    componentMetadatas,
+    modifiedSlotValue,
+    initialSlotValue,
+  } = options;
 
   const formattedBody = formatComponentNode(registry, componentUid, data);
+  const hydratedBody =
+    resolvedRefs.length > 0
+      ? hydrateV4ExternalRefs({
+          data: formattedBody,
+          componentUid,
+          registry,
+          resolvedRefs,
+          componentMetadatas,
+        })
+      : formattedBody;
 
   if (slotKind === 'dynamiczone' || slotKind === 'repeatable') {
     const nextTempKey = getNextV4TempKey(modifiedSlotValue, initialSlotValue);
     return {
       __temp_key__: nextTempKey,
-      ...formattedBody,
+      ...hydratedBody,
     };
   }
 
-  return formattedBody;
+  return hydratedBody;
 }

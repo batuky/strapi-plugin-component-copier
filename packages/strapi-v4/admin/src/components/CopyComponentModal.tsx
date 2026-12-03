@@ -14,6 +14,7 @@ import {
   Typography,
 } from '@strapi/design-system';
 import { Duplicate, Search } from '@strapi/icons';
+import type { SlotKind } from '@strapi-plugin-component-copier/core';
 import type { CopyableSlotBlock } from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
 import { getTrad } from '../utils/trad';
@@ -26,7 +27,7 @@ export interface CopyComponentModalProps {
   totalBlockCount: number;
   lastError: string | null;
   onSearchChange: (query: string) => void;
-  onCopyBlock: (slotName: string, index: number) => void;
+  onCopyBlock: (slotName: string, slotKind: SlotKind, index?: number) => void;
   onClose: () => void;
 }
 
@@ -122,54 +123,83 @@ export const CopyComponentModal: React.FC<CopyComponentModalProps> = ({
             </Box>
           ) : (
             <Flex direction="column" alignItems="stretch" gap={2}>
-              {blocks.map((block) => (
-                <Box
-                  key={`${block.slotName}-${block.index}`}
-                  padding={3}
-                  background="neutral100"
-                  borderColor="neutral200"
-                  hasRadius
-                >
-                  <Flex justifyContent="space-between" alignItems="center" gap={3}>
-                    <Flex direction="column" alignItems="flex-start" gap={1}>
-                      <Flex alignItems="center" gap={2}>
-                        <Badge>{`#${block.index + 1}`}</Badge>
-                        <Typography fontWeight="bold" textColor="neutral800">
-                          {block.previewLabel}
-                        </Typography>
-                      </Flex>
-                      <Flex alignItems="center" gap={2}>
-                        <Typography variant="pi" textColor="neutral600">
-                          {block.componentUid}
-                        </Typography>
-                        <Typography variant="pi" textColor="neutral500">
-                          {formatMessage(
-                            {
-                              id: getTrad('copyModal.counts'),
-                              defaultMessage: enMessages['copyModal.counts'],
-                            },
-                            block.counts,
+              {blocks.map((block) => {
+                const kindKey =
+                  block.slotKind === 'single'
+                    ? 'slotKind.single'
+                    : block.slotKind === 'repeatable'
+                      ? 'slotKind.repeatable'
+                      : 'slotKind.dynamiczone';
+                return (
+                  <Box
+                    key={`${block.slotName}-${block.slotKind}-${block.index ?? 'single'}`}
+                    padding={3}
+                    background="neutral100"
+                    borderColor="neutral200"
+                    hasRadius
+                  >
+                    <Flex justifyContent="space-between" alignItems="center" gap={3}>
+                      <Flex direction="column" alignItems="flex-start" gap={1}>
+                        <Flex alignItems="center" gap={2} wrap="wrap">
+                          {block.index !== undefined ? (
+                            <Badge>{`#${block.index + 1}`}</Badge>
+                          ) : (
+                            <Badge active>
+                              {formatMessage({
+                                id: getTrad(kindKey),
+                                defaultMessage: enMessages[kindKey],
+                              })}
+                            </Badge>
                           )}
-                        </Typography>
+                          <Typography fontWeight="bold" textColor="neutral800">
+                            {block.previewLabel}
+                          </Typography>
+                          <Badge>
+                            {block.slotName}
+                          </Badge>
+                        </Flex>
+                        <Flex alignItems="center" gap={2} wrap="wrap">
+                          <Typography variant="pi" textColor="neutral600">
+                            {block.componentUid}
+                          </Typography>
+                          {block.index !== undefined && (
+                            <Typography variant="pi" textColor="neutral500">
+                              {formatMessage({
+                                id: getTrad(kindKey),
+                                defaultMessage: enMessages[kindKey],
+                              })}
+                            </Typography>
+                          )}
+                          <Typography variant="pi" textColor="neutral500">
+                            {formatMessage(
+                              {
+                                id: getTrad('copyModal.counts'),
+                                defaultMessage: enMessages['copyModal.counts'],
+                              },
+                              block.counts,
+                            )}
+                          </Typography>
+                        </Flex>
                       </Flex>
-                    </Flex>
 
-                    <Button
-                      variant="secondary"
-                      size="S"
-                      startIcon={<Duplicate />}
-                      loading={isCopying}
-                      disabled={isCopying}
-                      onClick={() => onCopyBlock(block.slotName, block.index)}
-                    >
-                      {formatMessage({
-                        id: getTrad(isCopying ? 'copyModal.copying' : 'copyModal.copyAction'),
-                        defaultMessage: enMessages[isCopying ? 'copyModal.copying' : 'copyModal.copyAction'],
-                      })}
-                    </Button>
-                  </Flex>
-                </Box>
-              ))}
+                      <Button
+                        variant="secondary"
+                        size="S"
+                        startIcon={<Duplicate />}
+                        loading={isCopying}
+                        disabled={isCopying}
+                        onClick={() => onCopyBlock(block.slotName, block.slotKind, block.index)}
+                      >
+                        {formatMessage({
+                          id: getTrad(isCopying ? 'copyModal.copying' : 'copyModal.copyAction'),
+                          defaultMessage:
+                            enMessages[isCopying ? 'copyModal.copying' : 'copyModal.copyAction'],
+                        })}
+                      </Button>
+                    </Flex>
+                  </Box>
+                );
+              })}
             </Flex>
           )}
         </Flex>
