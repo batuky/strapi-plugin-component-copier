@@ -307,16 +307,16 @@ export async function resolveExternalReferences(
     const needsLocaleLookup =
       isLocalized && Boolean(targetLocale) && (batch.requiresLocaleResolution || sourceLocale !== targetLocale);
 
-    const baseQuery: Record<string, unknown> = {
-      filters: { id: { $in: batch.ids } },
+    const permissionQuery = relChecker.sanitizedQuery?.read
+      ? await relChecker.sanitizedQuery.read({ filters: { id: { $in: batch.ids } } })
+      : { filters: { id: { $in: batch.ids } } };
+
+    const sanitizedQuery: Record<string, unknown> = {
+      ...permissionQuery,
       fields,
       ...(isLocalized ? { locale: 'all' } : {}),
       ...(needsLocaleLookup ? { populate: { localizations: { fields } } } : {}),
     };
-
-    const sanitizedQuery = relChecker.sanitizedQuery?.read
-      ? await relChecker.sanitizedQuery.read(baseQuery)
-      : baseQuery;
 
     const rawRows = await strapi.entityService.findMany(batch.targetUid, sanitizedQuery);
     const targetMap: Record<string, RelationTargetRefItem> = {};

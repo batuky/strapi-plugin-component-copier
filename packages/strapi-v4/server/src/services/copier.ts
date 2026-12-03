@@ -138,10 +138,16 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       strapiMajor: 4,
     });
 
-    const queryParams: Record<string, unknown> = { populate };
-    const sanitizedParams = permissionChecker.sanitizedQuery?.read
-      ? await permissionChecker.sanitizedQuery.read(queryParams)
-      : queryParams;
+    // Obtain row-level permission filters without passing server-built populate through
+    // Strapi v4's query sanitizer (matching @strapi/plugin-content-manager's own controller,
+    // and avoiding traverseQueryFields mutating nested media `fields` into sparse arrays).
+    const permissionQuery = permissionChecker.sanitizedQuery?.read
+      ? await permissionChecker.sanitizedQuery.read({})
+      : {};
+    const sanitizedParams: Record<string, unknown> = {
+      ...permissionQuery,
+      populate,
+    };
 
     // 4. Load Source Entry with targeted populate
     let entity: Record<string, unknown> | null = null;
@@ -167,7 +173,7 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       };
     }
 
-    // 5. Row-level & slot-level read RBAC checks
+    // 5. Row-level read RBAC check
     if (permissionChecker.cannot.read(entity)) {
       return {
         ok: false,
@@ -176,7 +182,15 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       };
     }
 
-    if (permissionChecker.cannot.read(entity, slotName)) {
+    // 6. Field-level output sanitization via Strapi permission-checker.
+    // Note: Strapi v4 CASL rules store leaf paths for components (e.g. "metadata.metaTitle"),
+    // not the bare component attribute name ("metadata"), so sanitizeOutput is the canonical
+    // field-level RBAC check (matching @strapi/plugin-content-manager's own controller).
+    const sanitizedEntity = await permissionChecker.sanitizeOutput(entity);
+
+    const rawSlotValue = entity[slotName];
+    const slotValue = sanitizedEntity[slotName];
+    if (rawSlotValue !== null && rawSlotValue !== undefined && slotValue === undefined) {
       return {
         ok: false,
         status: 403,
@@ -184,11 +198,7 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       };
     }
 
-    // 6. Field-level output sanitization via Strapi permission-checker
-    const sanitizedEntity = await permissionChecker.sanitizeOutput(entity);
-
     // 7. Extract requested component item
-    const slotValue = sanitizedEntity[slotName];
     let rawComponent: Record<string, unknown> | null = null;
     let componentUid: string | null = null;
 

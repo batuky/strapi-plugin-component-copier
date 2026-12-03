@@ -596,4 +596,105 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/copy', () => {
     await ctrl.copy(ctxNoIndex as never);
     expect(ctxNoIndex.status).toBe(404);
   });
+
+  it('merges row-level permission filters from sanitizedQuery.read({}) without passing server-built populate through Strapi v4 query sanitizer', async () => {
+    const sanitizedQueryInputs: Record<string, unknown>[] = [];
+    const runtime = createFakeStrapiV4Runtime({
+      permissions: {
+        sanitizedQueryRead: (query) => {
+          sanitizedQueryInputs.push(query);
+          // Simulate Strapi v4 defaultSanitizePopulate corrupting nested media fields when populate is passed in
+          if ('populate' in query) {
+            return {
+              ...query,
+              populate: { metadata: { populate: { shareImage: { fields: ['id', undefined] } } } },
+            };
+          }
+          return {
+            ...query,
+            filters: { createdBy: { id: 7 } },
+          };
+        },
+      },
+      entries: {
+        'api::page.page': {
+          21: {
+            id: 21,
+            locale: 'tr',
+            metadata: {
+              id: 301,
+              metaTitle: 'Anasayfa',
+              shareImage: { id: 88, name: 'og.png', url: '/uploads/og.png', mime: 'image/png' },
+            },
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime);
+    const ctx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 21,
+      slotName: 'metadata',
+      slotKind: 'single',
+      sourceOrigin: 'https://cms.parasut.com',
+    });
+
+    await ctrl.copy(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(sanitizedQueryInputs).toEqual([{}]);
+    const findParams = runtime.findOneCalls[0]!.params;
+    expect(findParams['filters']).toEqual({ createdBy: { id: 7 } });
+    const shareImageFields = (
+      (findParams['populate'] as Record<string, { populate: Record<string, { fields: unknown[] }> }>)
+        .metadata!.populate.shareImage!.fields
+    );
+    expect(shareImageFields.every((f) => typeof f === 'string')).toBe(true);
+  });
+
+  it('allows copying a Single Component slot when CASL permits leaf paths (e.g. metadata.metaTitle) even if cannot.read(entity, slotName) returns true', async () => {
+    const runtime = createFakeStrapiV4Runtime({
+      permissions: {
+        canReadModel: true,
+        // Strapi v4 CASL rules list leaf paths ('metadata.metaTitle'), not bare 'metadata'
+        canReadField: (_entity, field) => field !== 'metadata',
+        // Strapi v4 sanitizeOutput expands leaf permissions and preserves permitted component fields
+        sanitizeOutput: (_filteredEntity) => ({
+          id: 21,
+          locale: 'tr',
+          metadata: {
+            id: 301,
+            metaTitle: 'Anasayfa',
+          },
+        }),
+      },
+      entries: {
+        'api::page.page': {
+          21: {
+            id: 21,
+            locale: 'tr',
+            metadata: {
+              id: 301,
+              metaTitle: 'Anasayfa',
+            },
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime);
+    const ctx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 21,
+      slotName: 'metadata',
+      slotKind: 'single',
+      sourceOrigin: 'https://cms.parasut.com',
+    });
+
+    await ctrl.copy(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    const body = ctx.body as { item: ClipboardItemV1 };
+    expect(body.item.componentUid).toBe('meta.metadata');
+    expect(body.item.data['metaTitle']).toBe('Anasayfa');
+  });
 });

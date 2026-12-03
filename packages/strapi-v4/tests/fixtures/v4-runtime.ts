@@ -4,6 +4,10 @@ export interface FakePermissionCheckerRules {
   canReadModel?: boolean | ((model: string) => boolean);
   canReadEntity?: (entity: Record<string, unknown>, model: string) => boolean;
   canReadField?: (entity: Record<string, unknown>, field: string, model: string) => boolean;
+  sanitizedQueryRead?: (
+    query: Record<string, unknown>,
+    model: string,
+  ) => Record<string, unknown>;
   sanitizeOutput?: (entity: Record<string, unknown>, model: string) => Record<string, unknown>;
 }
 
@@ -263,10 +267,22 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
           read: (entity?: Record<string, unknown>, field?: string) => !canRead(entity, field),
         },
         sanitizedQuery: {
-          read: async (query: Record<string, unknown>) => query,
+          read: async (query: Record<string, unknown>) =>
+            perms.sanitizedQueryRead ? perms.sanitizedQueryRead(query, model) : query,
         },
-        sanitizeOutput: async (entity: Record<string, unknown>) =>
-          perms.sanitizeOutput ? perms.sanitizeOutput(entity, model) : entity,
+        sanitizeOutput: async (entity: Record<string, unknown>) => {
+          let result = entity;
+          if (perms.canReadField) {
+            const filtered: Record<string, unknown> = {};
+            for (const [key, val] of Object.entries(result)) {
+              if (perms.canReadField(entity, key, model)) {
+                filtered[key] = val;
+              }
+            }
+            result = filtered;
+          }
+          return perms.sanitizeOutput ? perms.sanitizeOutput(result, model) : result;
+        },
       };
     },
   };
