@@ -3,6 +3,33 @@
   "version": "2.0.0",
   "description": "Schema-driven copy and paste for Strapi v5 Dynamic Zones, Single Components, and Repeatable Components.",
   "license": "MIT",
+  "author": "Batuhan Kaya",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/batuky/strapi-plugin-component-copier.git",
+    "directory": "packages/strapi-v5"
+  },
+  "homepage": "https://github.com/batuky/strapi-plugin-component-copier#readme",
+  "bugs": {
+    "url": "https://github.com/batuky/strapi-plugin-component-copier/issues"
+  },
+  "keywords": [
+    "strapi",
+    "strapi-plugin",
+    "strapi-v5",
+    "component-copier",
+    "dynamic-zone",
+    "content-manager",
+    "clipboard",
+    "copy-paste"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "latest"
+  },
   "type": "commonjs",
   "files": [
     "dist"
@@ -27,7 +54,7 @@
   "strapi": {
     "name": "component-copier",
     "displayName": "Component Copier",
-    "description": "Schema-driven copy and paste for Strapi v5 Dynamic Zones, Single Components, and Repeatable Components.",
+    "description": "Copy and paste components with nested structures, Media Assets, and Relation Targets across Strapi Content Manager entries.",
     "kind": "plugin"
   },
   "scripts": {

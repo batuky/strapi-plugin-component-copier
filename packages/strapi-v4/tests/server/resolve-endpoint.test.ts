@@ -671,4 +671,58 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/resolve', () => {
       },
     ]);
   });
+
+  it('passes only filters through sanitizedQuery.read so Strapi v4 query sanitizer does not corrupt server-built fields or localizations populate', async () => {
+    const sanitizedQueryInputs: Record<string, unknown>[] = [];
+    const runtime = createFakeStrapiV4Runtime({
+      permissions: {
+        sanitizedQueryRead: (query) => {
+          sanitizedQueryInputs.push(query);
+          if ('fields' in query || 'populate' in query) {
+            return { ...query, fields: ['id', undefined] };
+          }
+          return query;
+        },
+      },
+      entries: {
+        'api::blog.blog': {
+          101: {
+            id: 101,
+            title: 'Türkçe Blog 1',
+            locale: 'tr',
+            publishedAt: '2026-01-01T00:00:00.000Z',
+            localizations: [
+              { id: 201, title: 'English Blog 1', locale: 'en', publishedAt: '2026-01-01T00:00:00.000Z' },
+            ],
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime);
+    const ctx = createFakeKoaContext({
+      targetModelUid: 'api::page.page',
+      sourceLocale: 'tr',
+      targetLocale: 'en',
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'selectedBlogs',
+          targetUid: 'api::blog.blog',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          items: [{ id: 101, mainField: 'Türkçe Blog 1', locale: 'tr' }],
+        },
+      ],
+    });
+
+    await ctrl.resolve(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(sanitizedQueryInputs).toEqual([{ filters: { id: { $in: [101] } } }]);
+    const callParams = runtime.findManyCalls[0]!.params;
+    expect((callParams['fields'] as unknown[]).every((f) => typeof f === 'string')).toBe(true);
+    expect(callParams['populate']).toEqual({
+      localizations: { fields: ['id', 'title', 'publishedAt', 'locale'] },
+    });
+  });
 });

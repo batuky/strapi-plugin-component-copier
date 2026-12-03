@@ -1,8 +1,35 @@
 {
   "name": "@strapi-component-copier/strapi-v4",
-  "version": "1.0.0-alpha.0",
-  "description": "Schema-driven Component Copier plugin for Strapi v4 Content Manager",
+  "version": "1.0.0",
+  "description": "Schema-driven copy and paste for Strapi v4 Dynamic Zones, Single Components, and Repeatable Components.",
   "license": "MIT",
+  "author": "Batuhan Kaya",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/batuky/strapi-plugin-component-copier.git",
+    "directory": "packages/strapi-v4"
+  },
+  "homepage": "https://github.com/batuky/strapi-plugin-component-copier#readme",
+  "bugs": {
+    "url": "https://github.com/batuky/strapi-plugin-component-copier/issues"
+  },
+  "keywords": [
+    "strapi",
+    "strapi-plugin",
+    "strapi-v4",
+    "component-copier",
+    "dynamic-zone",
+    "content-manager",
+    "clipboard",
+    "copy-paste"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "strapi-v4"
+  },
   "main": "./strapi-server.js",
   "files": [
     "dist",
@@ -12,16 +39,13 @@
   "strapi": {
     "name": "component-copier",
     "displayName": "Component Copier",
-    "description": "Copy and paste components with nested structures, media, and relations across Content Manager entries.",
+    "description": "Copy and paste components with nested structures, Media Assets, and Relation Targets across Strapi Content Manager entries.",
     "kind": "plugin"
   },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
-  },
-  "dependencies": {
-    "@strapi-plugin-component-copier/core": "workspace:*"
   },
   "peerDependencies": {
     "@strapi/strapi": "^4.15.0",
@@ -34,6 +58,7 @@
     "styled-components": "^5.2.1"
   },
   "devDependencies": {
+    "@strapi-plugin-component-copier/core": "workspace:*",
     "@strapi/design-system": "^1.19.0",
     "@strapi/icons": "^1.19.0",
     "@testing-library/dom": "^10.4.0",
