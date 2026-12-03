@@ -182,12 +182,16 @@ export function buildSlotPopulate(options: BuildSlotPopulateOptions): BuildSlotP
   }
 
   // Dynamic Zone
-  const allowedUids = targetComponentUids
-    ? slotAttr.components.filter((uid) => targetComponentUids.includes(uid))
-    : slotAttr.components;
-
+  // Strapi's morphToMany query filters join rows with `WHERE component_type IN (Object.keys(on))`.
+  // Always keep every allowed UID in `on` (non-target siblings as lightweight `true` with zero
+  // nested joins) so array order and item indices stay intact.
+  const targetSet = targetComponentUids ? new Set(targetComponentUids) : null;
   const onClauses: Record<string, unknown> = {};
-  for (const uid of allowedUids) {
+  for (const uid of slotAttr.components) {
+    if (targetSet && !targetSet.has(uid)) {
+      onClauses[uid] = true;
+      continue;
+    }
     onClauses[uid] = buildComponentPopulate(
       registry,
       uid,

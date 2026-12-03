@@ -95,35 +95,66 @@ function createFakeStrapi(options: FakeStrapiOptions = {}) {
       }
       throw new Error(`Unexpected plugin: ${name}`);
     },
-    documents: (uid: string) => ({
-      findOne: async (params: Record<string, unknown>) => {
-        findOneCalls.push({ uid, params });
-        const list = documents[uid] ?? [];
-        return (
-          list.find((doc) => {
+    documents: (uid: string) => {
+      const applyMorphOnFilter = (
+        doc: Record<string, unknown> | undefined,
+        params: Record<string, unknown>,
+      ): Record<string, unknown> | null => {
+        if (!doc) {
+          return null;
+        }
+        const clone = structuredClone(doc);
+        // Simulate real Strapi @strapi/database morphToMany behavior:
+        // when populate[slot].on is specified, only items whose __component is a key in `on` are returned.
+        const populate = params['populate'];
+        if (populate && typeof populate === 'object') {
+          for (const [slotName, slotPop] of Object.entries(populate as Record<string, unknown>)) {
+            if (
+              slotPop &&
+              typeof slotPop === 'object' &&
+              'on' in slotPop &&
+              slotPop.on &&
+              typeof slotPop.on === 'object' &&
+              Array.isArray(clone[slotName])
+            ) {
+              const allowed = new Set(Object.keys(slotPop.on as Record<string, unknown>));
+              clone[slotName] = (clone[slotName] as Array<Record<string, unknown>>).filter(
+                (item) => typeof item?.['__component'] === 'string' && allowed.has(item['__component']),
+              );
+            }
+          }
+        }
+        return clone;
+      };
+
+      return {
+        findOne: async (params: Record<string, unknown>) => {
+          findOneCalls.push({ uid, params });
+          const list = documents[uid] ?? [];
+          const found = list.find((doc) => {
             const matchDocId = doc['documentId'] === params['documentId'];
             const matchStatus =
               params['status'] === undefined || doc['status'] === params['status'];
             const matchLocale =
               params['locale'] === undefined || doc['locale'] === params['locale'];
             return matchDocId && matchStatus && matchLocale;
-          }) ?? null
-        );
-      },
-      findFirst: async (params: Record<string, unknown>) => {
-        findFirstCalls.push({ uid, params });
-        const list = documents[uid] ?? [];
-        return (
-          list.find((doc) => {
+          });
+          return applyMorphOnFilter(found, params);
+        },
+        findFirst: async (params: Record<string, unknown>) => {
+          findFirstCalls.push({ uid, params });
+          const list = documents[uid] ?? [];
+          const found = list.find((doc) => {
             const matchStatus =
               params['status'] === undefined || doc['status'] === params['status'];
             const matchLocale =
               params['locale'] === undefined || doc['locale'] === params['locale'];
             return matchStatus && matchLocale;
-          }) ?? null
-        );
-      },
-    }),
+          });
+          return applyMorphOnFilter(found, params);
+        },
+      };
+    },
   };
 
   return {
@@ -867,10 +898,13 @@ describe('Strapi v5 server adapter — POST /component-copier/copy (Seam 2)', ()
     expect(depthWarnings).toHaveLength(1);
     expect(depthWarnings[0]?.path).toBe('highlights[0].cta');
 
-    // componentUid hint narrowed the DZ populate clause to only sections.hero
+    // componentUid hint deeply populates sections.hero while keeping sibling UIDs as
+    // lightweight `true` so Strapi's morphToMany query preserves Dynamic Zone item indices
     const hintedPop = findOneCalls[1]?.params['populate'] as {
       sections: { on: Record<string, unknown> };
     };
-    expect(Object.keys(hintedPop.sections.on)).toEqual(['sections.hero']);
+    expect(hintedPop.sections.on['sections.hero']).toBeTypeOf('object');
+    expect(hintedPop.sections.on['sections.cyclic-sibling']).toBe(true);
+    expect(hintedPop.sections.on['sections.gallery']).toBe(true);
   });
 });

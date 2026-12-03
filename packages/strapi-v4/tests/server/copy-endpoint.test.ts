@@ -741,7 +741,8 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/copy', () => {
     expect(cfgCtx.status).toBe(200);
     expect(cfgCtx.body).toEqual({ maxHistoryItems: 3 });
 
-    // Matching componentUid hint narrows DZ populate to ONLY sections.hero (1 query)
+    // Matching componentUid hint deeply populates sections.hero while keeping sibling UIDs
+    // as lightweight `true` so Strapi preserves Dynamic Zone array indices (1 query)
     const hintedCtx = createFakeKoaContext({
       modelUid: 'api::page.page',
       entryId: 77,
@@ -758,8 +759,26 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/copy', () => {
       (runtime.findOneCalls[0]!.params['populate'] as Record<string, { on: Record<string, unknown> }>)
         .contentSections!.on
     );
-    expect(Object.keys(hintedOn)).toEqual(['sections.hero']);
+    expect(Object.keys(hintedOn)).toEqual(['sections.hero', 'sections.blog-slider']);
+    expect(hintedOn['sections.hero']).toBeTypeOf('object');
+    expect(hintedOn['sections.blog-slider']).toBe(true);
     expect((hintedCtx.body as { maxHistoryItems?: number }).maxHistoryItems).toBe(3);
+
+    // Copying index > 0 with matching componentUid hint succeeds without index shift / 404
+    const indexOneCtx = createFakeKoaContext({
+      modelUid: 'api::page.page',
+      entryId: 77,
+      slotName: 'contentSections',
+      slotKind: 'dynamiczone',
+      index: 1,
+      componentUid: 'sections.blog-slider',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await ctrl.copy(indexOneCtx);
+    expect(indexOneCtx.status).toBe(200);
+    expect((indexOneCtx.body as { item: ClipboardItemV1 }).item.componentUid).toBe(
+      'sections.blog-slider',
+    );
 
     // Stale componentUid hint (e.g. unsaved form reorder) re-fetches using persisted __component
     const staleHintCtx = createFakeKoaContext({
@@ -773,12 +792,14 @@ describe('Strapi v4 Server Seam 2 — POST /component-copier/copy', () => {
     });
     await ctrl.copy(staleHintCtx);
     expect(staleHintCtx.status).toBe(200);
-    expect(runtime.findOneCalls).toHaveLength(3);
+    expect(runtime.findOneCalls).toHaveLength(4);
     const fallbackOn = (
-      (runtime.findOneCalls[2]!.params['populate'] as Record<string, { on: Record<string, unknown> }>)
+      (runtime.findOneCalls[3]!.params['populate'] as Record<string, { on: Record<string, unknown> }>)
         .contentSections!.on
     );
-    expect(Object.keys(fallbackOn)).toEqual(['sections.blog-slider']);
+    expect(Object.keys(fallbackOn)).toEqual(['sections.hero', 'sections.blog-slider']);
+    expect(fallbackOn['sections.hero']).toBe(true);
+    expect(fallbackOn['sections.blog-slider']).toBeTypeOf('object');
     expect((staleHintCtx.body as { item: ClipboardItemV1 }).item.componentUid).toBe(
       'sections.blog-slider',
     );
