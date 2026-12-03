@@ -9,6 +9,7 @@ import {
   type RelationType,
   type SlotKind,
 } from './types';
+import { isPlainObject } from './utils';
 
 export interface StorageAdapter {
   getItem(key: string): string | null;
@@ -39,6 +40,8 @@ export interface ClipboardHistoryStore {
   list(): ClipboardItemV1[];
   getLatest(): ClipboardItemV1 | null;
   getById(clipId: string): ClipboardItemV1 | null;
+  getMaxHistoryItems(): number;
+  setMaxHistoryItems(maxHistoryItems: number): ClipboardItemV1[];
   add(item: ClipboardItemV1): AddClipboardItemResult;
   remove(clipId: string): ClipboardItemV1[];
   clear(): void;
@@ -54,10 +57,6 @@ const VALID_RELATION_TYPES = new Set<RelationType>([
   'manyToMany',
 ]);
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -66,7 +65,7 @@ function isNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
-function validateExternalRef(raw: unknown, index: number): string | null {
+export function validateExternalRef(raw: unknown, index = 0): string | null {
   if (!isPlainObject(raw)) {
     return `externalRefs[${index}] must be an object.`;
   }
@@ -249,6 +248,64 @@ export function serializeClipboardItem(item: ClipboardItemV1): string {
   return JSON.stringify(item, null, 2);
 }
 
+function getBrowserLocalStorage(): StorageAdapter | null {
+  try {
+    const scope = globalThis as {
+      window?: { localStorage?: StorageAdapter };
+      localStorage?: StorageAdapter;
+    };
+    const storage = scope.window?.localStorage ?? scope.localStorage;
+    if (
+      storage &&
+      typeof storage.getItem === 'function' &&
+      typeof storage.setItem === 'function' &&
+      typeof storage.removeItem === 'function'
+    ) {
+      return storage;
+    }
+  } catch {
+    // Accessing localStorage can throw in sandboxed/private browsing contexts
+  }
+  return null;
+}
+
+export function createBrowserStorageAdapter(): StorageAdapter {
+  const memory = new Map<string, string>();
+  return {
+    getItem(key: string): string | null {
+      try {
+        const storage = getBrowserLocalStorage();
+        if (storage) {
+          return storage.getItem(key);
+        }
+      } catch {
+        // Fallback to memory storage when localStorage read fails
+      }
+      return memory.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      const storage = getBrowserLocalStorage();
+      if (storage) {
+        storage.setItem(key, value);
+        return;
+      }
+      memory.set(key, value);
+    },
+    removeItem(key: string): void {
+      try {
+        const storage = getBrowserLocalStorage();
+        if (storage) {
+          storage.removeItem(key);
+          return;
+        }
+      } catch {
+        // Fallback to memory storage
+      }
+      memory.delete(key);
+    },
+  };
+}
+
 export function createClipboardHistoryStore(
   options: ClipboardHistoryStoreOptions,
 ): ClipboardHistoryStore {
@@ -258,7 +315,7 @@ export function createClipboardHistoryStore(
     maxHistoryItems = DEFAULT_MAX_HISTORY_ITEMS,
   } = options;
 
-  const limit = Math.max(1, Math.floor(maxHistoryItems));
+  let limit = Math.max(1, Math.floor(maxHistoryItems));
   let memoryFallback: ClipboardItemV1[] | null = null;
 
   function readItems(): ClipboardItemV1[] {
@@ -336,6 +393,24 @@ export function createClipboardHistoryStore(
     getById(clipId: string): ClipboardItemV1 | null {
       const items = readItems();
       return items.find((item) => item.clipId === clipId) ?? null;
+    },
+
+    getMaxHistoryItems(): number {
+      return limit;
+    },
+
+    setMaxHistoryItems(nextMax: number): ClipboardItemV1[] {
+      if (typeof nextMax !== 'number' || !Number.isFinite(nextMax) || nextMax < 1) {
+        return readItems();
+      }
+      const nextLimit = Math.floor(nextMax);
+      const existing = readItems();
+      limit = nextLimit;
+      if (existing.length > limit) {
+        const { persisted } = writeItems(existing.slice(0, limit));
+        return persisted;
+      }
+      return existing;
     },
 
     add(item: ClipboardItemV1): AddClipboardItemResult {

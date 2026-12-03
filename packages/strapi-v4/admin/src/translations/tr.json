@@ -69,7 +69,7 @@
   "jsonTab.importPlaceholder": "Bir Clipboard Item v1 JSON içeriğini buraya yapıştırın…",
   "jsonTab.importButton": "JSON İçe Aktar",
   "jsonTab.importErrorTitle": "Geçersiz Pano Öğesi JSON",
-  "jsonTab.importEmptyError": "İçe aktarmadan önce bir JSON içeriği yapıştırın.",
+  "jsonTab.importEmptyError": "İçe aktarmadan önce bir Pano Öğesi JSON içeriği yapıştırın.",
 
   "notifications.copySuccess": "\"{label}\" ({uid}) pano geçmişine kopyalandı.",
   "notifications.copyWarnings": "{count} uyarı ile kopyalandı: {summary}",

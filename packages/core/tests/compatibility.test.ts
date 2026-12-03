@@ -217,4 +217,141 @@ describe('Compatibility, repeatable max guard & Schema Drift engine', () => {
     expect(result.warnings.some((w) => w.code === 'SCHEMA_DRIFT_TYPE_MISMATCH' && w.path === 'backgroundImage')).toBe(true);
     expect(result.warnings.some((w) => w.code === 'SCHEMA_DRIFT_TYPE_MISMATCH' && w.path === 'category')).toBe(true);
   });
+
+  it('detects relation cardinality drift (toOne <-> toMany) in reconcileSchemaDrift, stripping mismatched fields and refs with SCHEMA_DRIFT_TYPE_MISMATCH warnings', () => {
+    const baseRegistry = createPageSchemaRegistry();
+
+    // Target schema flipped relation cardinalities on sections.hero and nested elements.tag:
+    // - featuredBlogs: oneToMany (source) -> manyToOne (target)
+    // - category: manyToOne (source) -> manyToMany (target)
+    // - leadAuthor: oneToOne (source) -> oneToMany (target)
+    // - relatedTags: manyToMany (source) -> oneToOne (target)
+    const driftedRegistry: SchemaRegistry = {
+      contentTypes: baseRegistry.contentTypes,
+      components: {
+        ...baseRegistry.components,
+        'sections.hero': {
+          uid: 'sections.hero',
+          info: { displayName: 'Hero Section' },
+          attributes: {
+            heading: { type: 'string' },
+            featuredBlogs: { type: 'relation', relation: 'manyToOne', target: 'api::blog.blog' },
+            category: { type: 'relation', relation: 'manyToMany', target: 'api::category.category' },
+            leadAuthor: { type: 'relation', relation: 'oneToMany', target: 'api::author.author' },
+            relatedTags: { type: 'relation', relation: 'oneToOne', target: 'api::tag.tag' },
+            cards: { type: 'component', component: 'elements.card', repeatable: true },
+          },
+        },
+        'elements.tag-item': {
+          uid: 'elements.tag-item',
+          info: { displayName: 'Tag Item' },
+          attributes: {
+            name: { type: 'string' },
+            // Drifted from oneToOne (source) -> oneToMany (target)
+            linkedBlog: { type: 'relation', relation: 'oneToMany', target: 'api::blog.blog' },
+          },
+        },
+      },
+    };
+
+    const sourceData: Record<string, unknown> = {
+      heading: 'Cardinality Test',
+      featuredBlogs: [],
+      category: null,
+      leadAuthor: null,
+      relatedTags: [],
+      cards: [
+        {
+          title: 'Nested Card',
+          badge: {
+            caption: 'New',
+            tags: [{ name: 'Blog Tag', linkedBlog: null }],
+          },
+        },
+      ],
+    };
+
+    const sourceRefs: ExternalRef[] = [
+      {
+        kind: 'relation',
+        path: 'featuredBlogs',
+        targetUid: 'api::blog.blog',
+        relationType: 'oneToMany',
+        isLocalizedTarget: true,
+        items: [{ id: 101, documentId: 'blog-101', mainField: 'Post 1' }],
+      },
+      {
+        kind: 'relation',
+        path: 'category',
+        targetUid: 'api::category.category',
+        relationType: 'manyToOne',
+        isLocalizedTarget: false,
+        items: [{ id: 5, documentId: 'cat-5', mainField: 'News' }],
+      },
+      {
+        kind: 'relation',
+        path: 'leadAuthor',
+        targetUid: 'api::author.author',
+        relationType: 'oneToOne',
+        isLocalizedTarget: false,
+        items: [{ id: 9, documentId: 'author-9', mainField: 'Ada' }],
+      },
+      {
+        kind: 'relation',
+        path: 'relatedTags',
+        targetUid: 'api::tag.tag',
+        relationType: 'manyToMany',
+        isLocalizedTarget: false,
+        items: [{ id: 12, documentId: 'tag-12', mainField: 'Release' }],
+      },
+      {
+        kind: 'relation',
+        path: 'cards[0].badge.tags[0].linkedBlog',
+        targetUid: 'api::blog.blog',
+        relationType: 'manyToOne',
+        isLocalizedTarget: true,
+        items: [{ id: 102, documentId: 'blog-102', mainField: 'Nested Post' }],
+      },
+    ];
+
+    const result = reconcileSchemaDrift({
+      registry: driftedRegistry,
+      componentUid: 'sections.hero',
+      data: sourceData,
+      externalRefs: sourceRefs,
+    });
+
+    // All 5 mismatched relation refs stripped
+    expect(result.externalRefs).toEqual([]);
+
+    // All 5 mismatched relation fields stripped from reconciled data as well
+    expect(result.data['heading']).toBe('Cardinality Test');
+    expect(result.data).not.toHaveProperty('featuredBlogs');
+    expect(result.data).not.toHaveProperty('category');
+    expect(result.data).not.toHaveProperty('leadAuthor');
+    expect(result.data).not.toHaveProperty('relatedTags');
+    const nestedTag = (
+      ((result.data['cards'] as Array<Record<string, unknown>>)[0]!['badge'] as Record<
+        string,
+        unknown
+      >)['tags'] as Array<Record<string, unknown>>
+    )[0]!;
+    expect(nestedTag['name']).toBe('Blog Tag');
+    expect(nestedTag).not.toHaveProperty('linkedBlog');
+
+    const expectedPaths = [
+      'featuredBlogs',
+      'category',
+      'leadAuthor',
+      'relatedTags',
+      'cards[0].badge.tags[0].linkedBlog',
+    ];
+    expect(result.skippedFields).toEqual(expect.arrayContaining(expectedPaths));
+    for (const path of expectedPaths) {
+      const matchingWarnings = result.warnings.filter(
+        (w) => w.code === 'SCHEMA_DRIFT_TYPE_MISMATCH' && w.path === path,
+      );
+      expect(matchingWarnings).toHaveLength(1);
+    }
+  });
 });

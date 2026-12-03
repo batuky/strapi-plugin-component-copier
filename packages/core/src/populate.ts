@@ -2,11 +2,11 @@ import {
   DEFAULT_MAX_DEPTH,
   MEDIA_POPULATE_FIELDS,
   type ComponentSchema,
-  type ContentTypeSchema,
   type CopierWarning,
   type SchemaRegistry,
   type StrapiMajor,
 } from './types';
+import { resolveMainField } from './utils';
 
 export interface BuildSlotPopulateOptions {
   registry: SchemaRegistry;
@@ -20,18 +20,6 @@ export interface BuildSlotPopulateOptions {
 export interface BuildSlotPopulateResult {
   populate: Record<string, unknown>;
   warnings: CopierWarning[];
-}
-
-function resolveMainField(targetSchema: ContentTypeSchema): string | undefined {
-  if (targetSchema.mainField) {
-    return targetSchema.mainField;
-  }
-  for (const [attrName, attr] of Object.entries(targetSchema.attributes)) {
-    if ((attr.type === 'string' || attr.type === 'uid') && !attr.private) {
-      return attrName;
-    }
-  }
-  return undefined;
 }
 
 function buildRelationFields(

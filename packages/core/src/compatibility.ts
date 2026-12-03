@@ -8,6 +8,7 @@ import {
   type SchemaRegistry,
   type SlotKind,
 } from './types';
+import { deepClone, isPlainObject } from './utils';
 
 export type SlotBlockedReason =
   | 'SLOT_NOT_FOUND'
@@ -53,30 +54,53 @@ export interface SchemaDriftResult {
   skippedFields: string[];
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => deepClone(item)) as unknown as T;
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    cloned[k] = deepClone(v);
-  }
-  return cloned as T;
-}
-
 function joinPath(prefix: string, segment: string): string {
   return prefix ? `${prefix}.${segment}` : segment;
 }
 
 function isToManyRelationString(relation: string): boolean {
   return relation === 'oneToMany' || relation === 'manyToMany';
+}
+
+function deleteAtPath(root: Record<string, unknown>, path: string): void {
+  const segments = path.split('.');
+  let cursor: unknown = root;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const rawSeg = segments[i];
+    if (!rawSeg || !isPlainObject(cursor)) {
+      return;
+    }
+
+    const match = /^([^[]+)\[(\d+)\]$/.exec(rawSeg);
+    const key = match ? match[1]! : rawSeg;
+    const index = match ? Number(match[2]) : undefined;
+
+    if (i === segments.length - 1) {
+      if (index === undefined) {
+        delete cursor[key];
+      }
+      return;
+    }
+
+    const next = cursor[key];
+    if (index !== undefined) {
+      if (!Array.isArray(next)) {
+        return;
+      }
+      cursor = next[index];
+    } else {
+      cursor = next;
+    }
+  }
+}
+
+function hasWarningAtPath(
+  warnings: readonly CopierWarning[],
+  code: CopierWarning['code'],
+  path: string,
+): boolean {
+  return warnings.some((w) => w.code === code && w.path === path);
 }
 
 export function checkSlotCompatibility(
@@ -435,14 +459,17 @@ export function reconcileSchemaDrift(options: ReconcileSchemaDriftOptions): Sche
 
     if (ref.kind === 'media') {
       if (targetAttr.type !== 'media' || Boolean(targetAttr.multiple) !== ref.multiple) {
+        deleteAtPath(reconciledData, ref.path);
         if (!skippedFields.includes(ref.path)) {
           skippedFields.push(ref.path);
         }
-        warnings.push({
-          code: 'SCHEMA_DRIFT_TYPE_MISMATCH',
-          message: `Media Asset field "${ref.path}" does not match target attribute type "${targetAttr.type}" and was skipped.`,
-          path: ref.path,
-        });
+        if (!hasWarningAtPath(warnings, 'SCHEMA_DRIFT_TYPE_MISMATCH', ref.path)) {
+          warnings.push({
+            code: 'SCHEMA_DRIFT_TYPE_MISMATCH',
+            message: `Media Asset field "${ref.path}" does not match target attribute type "${targetAttr.type}" and was skipped.`,
+            path: ref.path,
+          });
+        }
         continue;
       }
       keptRefs.push(deepClone(ref));
@@ -450,15 +477,24 @@ export function reconcileSchemaDrift(options: ReconcileSchemaDriftOptions): Sche
     }
 
     // ref.kind === 'relation'
-    if (targetAttr.type !== 'relation' || targetAttr.target !== ref.targetUid) {
+    const cardinalityMismatch =
+      targetAttr.type === 'relation' &&
+      isToManyRelationString(targetAttr.relation) !== isToManyRelationString(ref.relationType);
+
+    if (targetAttr.type !== 'relation' || targetAttr.target !== ref.targetUid || cardinalityMismatch) {
+      deleteAtPath(reconciledData, ref.path);
       if (!skippedFields.includes(ref.path)) {
         skippedFields.push(ref.path);
       }
-      warnings.push({
-        code: 'SCHEMA_DRIFT_TYPE_MISMATCH',
-        message: `Relation Target field "${ref.path}" (${ref.targetUid}) does not match target attribute in target schema and was skipped.`,
-        path: ref.path,
-      });
+      if (!hasWarningAtPath(warnings, 'SCHEMA_DRIFT_TYPE_MISMATCH', ref.path)) {
+        warnings.push({
+          code: 'SCHEMA_DRIFT_TYPE_MISMATCH',
+          message: cardinalityMismatch
+            ? `Relation Target field "${ref.path}" cardinality ("${ref.relationType}") does not match target relation ("${targetAttr.relation}") and was skipped.`
+            : `Relation Target field "${ref.path}" (${ref.targetUid}) does not match target attribute in target schema and was skipped.`,
+          path: ref.path,
+        });
+      }
       continue;
     }
 

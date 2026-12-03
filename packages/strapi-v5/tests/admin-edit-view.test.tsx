@@ -410,6 +410,7 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
         slotName: 'sections',
         slotKind: 'dynamiczone',
         index: 0,
+        componentUid: 'sections.hero',
         locale: 'en',
         status: 'published',
         sourceOrigin: window.location.origin,
@@ -873,5 +874,106 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
     await waitFor(() => {
       expect(currentFormState.values['sections']).toHaveLength(1);
     });
+  });
+
+  it('makes zero HTTP calls on Edit View load, lazily loads GET /component-copier/config once on user interaction, enforces custom maxHistoryItems for JSON Import & Copy, and maintains Glossary-compliant en/tr translation parity', async () => {
+    // 1. Glossary compliance & 100% en/tr key parity
+    expect(Object.keys(trTranslations).sort()).toEqual(Object.keys(enTranslations).sort());
+    const avoidedTerms = [
+      /\bpayload\b/i,
+      /\bcopied block\b/i,
+      /\bsnippet\b/i,
+      /\borigin page\b/i,
+      /\bdestination page\b/i,
+      /\bsource record\b/i,
+      /\btarget record\b/i,
+      /\bfield container\b/i,
+      /\bcomponent field\b/i,
+      /\bclipboard stack\b/i,
+      /\bforeign key\b/i,
+      /\bdrop target\b/i,
+      /\binsert mode\b/i,
+      /\bschema error\b/i,
+      /\bversion mismatch\b/i,
+    ];
+    for (const [key, value] of Object.entries(enTranslations)) {
+      for (const pattern of avoidedTerms) {
+        expect(value, `v5 en.json key "${key}" matched avoided Glossary term ${pattern}`).not.toMatch(
+          pattern,
+        );
+      }
+    }
+
+    // 2. Zero idle calls on Edit View mount
+    const user = userEvent.setup();
+    mockGet.mockResolvedValue({ data: { maxHistoryItems: 3 } });
+
+    setupEditViewState({
+      documentId: 'page-cfg-v5',
+      values: {
+        title: 'Config Page',
+        locale: 'en',
+        sections: [{ __component: 'sections.hero', __temp_key__: 'a0', title: 'Live Hero' }],
+      },
+    });
+    seedHistory([
+      makeClip({ clipId: 'clip-v5-1', previewLabel: 'Hero 1' }),
+      makeClip({ clipId: 'clip-v5-2', previewLabel: 'Hero 2' }),
+      makeClip({ clipId: 'clip-v5-3', previewLabel: 'Hero 3' }),
+      makeClip({ clipId: 'clip-v5-4', previewLabel: 'Hero 4' }),
+    ]);
+
+    renderPanel({ documentId: 'page-cfg-v5', activeTab: 'draft' });
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
+
+    // 3. Opening Paste modal lazily fetches /component-copier/config once and trims history to 3
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    await waitFor(() => {
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(mockGet).toHaveBeenCalledWith('/component-copier/config');
+    });
+
+    await waitFor(() => {
+      const stored = JSON.parse(
+        window.localStorage.getItem(CLIPBOARD_STORAGE_KEY) ?? '[]',
+      ) as ClipboardItemV1[];
+      expect(stored.map((c) => c.clipId)).toEqual(['clip-v5-1', 'clip-v5-2', 'clip-v5-3']);
+    });
+
+    // 4. JSON Import respects custom maxHistoryItems = 3 (evicts oldest FIFO)
+    await user.click(screen.getByRole('tab', { name: /Import \/ Export JSON/i }));
+    const importedClip = makeClip({ clipId: 'clip-v5-5', previewLabel: 'Imported 5' });
+    const textarea = screen.getByLabelText(/Import Clipboard Item JSON/i);
+    await user.click(textarea);
+    await user.paste(serializeClipboardItem(importedClip));
+    await user.click(screen.getByRole('button', { name: /Import JSON/i }));
+
+    await waitFor(() => {
+      const stored = JSON.parse(
+        window.localStorage.getItem(CLIPBOARD_STORAGE_KEY) ?? '[]',
+      ) as ClipboardItemV1[];
+      expect(stored.map((c) => c.clipId)).toEqual(['clip-v5-5', 'clip-v5-1', 'clip-v5-2']);
+    });
+
+    // 5. Closing and opening Copy modal does NOT re-fetch /config (once per session) and Copy honors maxHistoryItems = 3
+    await user.click(screen.getByRole('button', { name: /^Close$/i }));
+    mockPost.mockResolvedValueOnce({
+      data: {
+        item: makeClip({ clipId: 'clip-v5-6', previewLabel: 'Copied 6' }),
+        warnings: [],
+        maxHistoryItems: 3,
+      },
+    });
+    await user.click(screen.getByRole('button', { name: /Copy Component/i }));
+    await user.click(screen.getByRole('button', { name: /Copy sections #1 sections\.hero/i }));
+
+    await waitFor(() => {
+      const stored = JSON.parse(
+        window.localStorage.getItem(CLIPBOARD_STORAGE_KEY) ?? '[]',
+      ) as ClipboardItemV1[];
+      expect(stored.map((c) => c.clipId)).toEqual(['clip-v5-6', 'clip-v5-5', 'clip-v5-1']);
+    });
+    expect(mockGet).toHaveBeenCalledTimes(1);
   });
 });

@@ -662,4 +662,215 @@ describe('Strapi v5 server adapter — POST /component-copier/copy (Seam 2)', ()
     expect(body.item.data.highlights[0]?.['cta']).toBeNull();
     expect(body.warnings.some((w) => w.code === 'MAX_DEPTH_REACHED')).toBe(true);
   });
+
+  it('exposes authenticated GET /config returning maxHistoryItems and includes maxHistoryItems in /copy response', async () => {
+    const configRoute = serverPlugin.routes.admin.routes.find(
+      (r) => r.method === 'GET' && r.path === '/config',
+    );
+    expect(configRoute).toBeDefined();
+    expect(configRoute?.handler).toBe('copier.config');
+    expect(configRoute?.config?.policies).toContain('admin::isAuthenticatedAdmin');
+
+    const { strapi } = createFakeStrapi({
+      pluginConfig: { maxHistoryItems: 4 },
+      documents: {
+        'api::page.page': [
+          {
+            id: 1,
+            documentId: 'page-cfg',
+            status: 'draft',
+            metadata: { id: 5, metaTitle: 'Config Test' },
+          },
+        ],
+      },
+    });
+    const controller = serverPlugin.controllers.copier({ strapi: strapi as never }) as unknown as {
+      config: (ctx: unknown) => Promise<void>;
+      copy: (ctx: unknown) => Promise<void>;
+    };
+
+    const unauthCtx = createFakeCtx(undefined, null);
+    await controller.config(unauthCtx);
+    expect(unauthCtx.status).toBe(403);
+
+    const cfgCtx = createFakeCtx(undefined);
+    await controller.config(cfgCtx);
+    expect(cfgCtx.status).toBe(200);
+    expect(cfgCtx.body).toEqual({ maxHistoryItems: 4 });
+
+    const copyCtx = createFakeCtx({
+      modelUid: 'api::page.page',
+      documentId: 'page-cfg',
+      slotName: 'metadata',
+      slotKind: 'single',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await controller.copy(copyCtx);
+    expect(copyCtx.status).toBe(200);
+    expect((copyCtx.body as { maxHistoryItems?: number }).maxHistoryItems).toBe(4);
+  });
+
+  it('runs sanitizedQuery.read BEFORE attaching server-built populate and returns 403 when sanitizeOutput strips an existing Component Slot', async () => {
+    // 1. sanitizedQuery.read must NOT receive server-built populate (matching v4 5a779ca)
+    const { strapi, sanitizedQueryCalls, findOneCalls } = createFakeStrapi({
+      documents: {
+        'api::page.page': [
+          {
+            id: 10,
+            documentId: 'page-san',
+            locale: 'en',
+            status: 'draft',
+            metadata: { id: 1, metaTitle: 'Safe Meta' },
+          },
+        ],
+      },
+    });
+    const controller = serverPlugin.controllers.copier({ strapi: strapi as never });
+    const ctx = createFakeCtx({
+      modelUid: 'api::page.page',
+      documentId: 'page-san',
+      slotName: 'metadata',
+      slotKind: 'single',
+      locale: 'en',
+      status: 'draft',
+      sourceOrigin: 'https://cms.example.com',
+    });
+
+    await controller.copy(ctx as never);
+    expect(ctx.status).toBe(200);
+    expect(sanitizedQueryCalls).toHaveLength(1);
+    expect(sanitizedQueryCalls[0]).not.toHaveProperty('populate');
+    expect(findOneCalls[0]?.params['populate']).toBeDefined();
+
+    // 2. When rawDoc[slotName] exists but sanitizeOutput strips it -> 403 Forbidden (not 404)
+    const strippedSlot = createFakeStrapi({
+      documents: {
+        'api::page.page': [
+          {
+            id: 11,
+            documentId: 'page-hidden-slot',
+            locale: 'en',
+            status: 'draft',
+            metadata: { id: 2, metaTitle: 'Restricted SEO' },
+          },
+        ],
+      },
+      sanitizeOutput: (entity) => {
+        const { metadata: _stripped, ...rest } = entity;
+        return rest;
+      },
+    });
+    const strippedController = serverPlugin.controllers.copier({
+      strapi: strippedSlot.strapi as never,
+    });
+    const strippedCtx = createFakeCtx({
+      modelUid: 'api::page.page',
+      documentId: 'page-hidden-slot',
+      slotName: 'metadata',
+      slotKind: 'single',
+      sourceOrigin: 'https://cms.example.com',
+    });
+
+    await strippedController.copy(strippedCtx as never);
+    expect(strippedCtx.status).toBe(403);
+  });
+
+  it('does not leak Dynamic Zone sibling schema populate warnings or duplicate warnings for the copied component, and narrows populate when componentUid hint is provided', async () => {
+    const customComponents = {
+      ...V5_COMPONENTS,
+      'sections.cyclic-sibling': {
+        uid: 'sections.cyclic-sibling',
+        info: { displayName: 'Cyclic Sibling' },
+        attributes: {
+          name: { type: 'string' },
+          selfRef: { type: 'component', component: 'sections.cyclic-sibling', repeatable: false },
+        },
+      },
+    };
+    const pageModel = V5_CONTENT_TYPES['api::page.page']!;
+    const customContentTypes = {
+      ...V5_CONTENT_TYPES,
+      'api::page.page': {
+        ...pageModel,
+        attributes: {
+          ...pageModel.attributes,
+          sections: {
+            type: 'dynamiczone',
+            components: ['sections.hero', 'sections.gallery', 'sections.cyclic-sibling'],
+          },
+        },
+      },
+    };
+
+    const { strapi, findOneCalls } = createFakeStrapi({
+      pluginConfig: { maxDepth: 1 },
+      contentTypes: customContentTypes,
+      components: customComponents,
+      documents: {
+        'api::page.page': [
+          {
+            id: 50,
+            documentId: 'page-sibling-warn',
+            locale: 'en',
+            status: 'draft',
+            sections: [
+              {
+                id: 1,
+                __component: 'sections.gallery',
+                heading: 'Clean Gallery',
+                images: [],
+              },
+              {
+                id: 2,
+                __component: 'sections.hero',
+                title: 'Deep Hero',
+                highlights: [
+                  { id: 3, title: 'L1', cta: { id: 4, label: 'L2 truncated' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const controller = serverPlugin.controllers.copier({ strapi: strapi as never });
+
+    // Copying clean sibling (sections.gallery) must NOT leak CYCLE_DETECTED or MAX_DEPTH_REACHED from other DZ schemas!
+    const cleanCtx = createFakeCtx({
+      modelUid: 'api::page.page',
+      documentId: 'page-sibling-warn',
+      slotName: 'sections',
+      slotKind: 'dynamiczone',
+      index: 0,
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await controller.copy(cleanCtx as never);
+    expect(cleanCtx.status).toBe(200);
+    const cleanBody = cleanCtx.body as { warnings: Array<{ code: string }> };
+    expect(cleanBody.warnings).toEqual([]);
+
+    // Copying sections.hero with maxDepth: 1 must emit exactly ONE MAX_DEPTH_REACHED (no duplicate from populateWarnings)
+    const heroCtx = createFakeCtx({
+      modelUid: 'api::page.page',
+      documentId: 'page-sibling-warn',
+      slotName: 'sections',
+      slotKind: 'dynamiczone',
+      index: 1,
+      componentUid: 'sections.hero',
+      sourceOrigin: 'https://cms.example.com',
+    });
+    await controller.copy(heroCtx as never);
+    expect(heroCtx.status).toBe(200);
+    const heroBody = heroCtx.body as { warnings: Array<{ code: string; path?: string }> };
+    const depthWarnings = heroBody.warnings.filter((w) => w.code === 'MAX_DEPTH_REACHED');
+    expect(depthWarnings).toHaveLength(1);
+    expect(depthWarnings[0]?.path).toBe('highlights[0].cta');
+
+    // componentUid hint narrowed the DZ populate clause to only sections.hero
+    const hintedPop = findOneCalls[1]?.params['populate'] as {
+      sections: { on: Record<string, unknown> };
+    };
+    expect(Object.keys(hintedPop.sections.on)).toEqual(['sections.hero']);
+  });
 });

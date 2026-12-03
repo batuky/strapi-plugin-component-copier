@@ -1,11 +1,9 @@
-import type {
-  DocumentStatus,
-  ExternalMediaRef,
-  ExternalRef,
-  ExternalRelationRef,
-  RelationTargetRefItem,
-  RelationType,
-  SlotKind,
+import {
+  isPlainObject,
+  validateExternalRef,
+  type DocumentStatus,
+  type ExternalRef,
+  type SlotKind,
 } from '@strapi-plugin-component-copier/core';
 import type copierServiceFactory from '../services/copier';
 import type {
@@ -18,19 +16,11 @@ import type {
 
 const VALID_SLOT_KINDS = new Set<SlotKind>(['single', 'repeatable', 'dynamiczone']);
 const VALID_STATUSES = new Set<DocumentStatus>(['draft', 'published']);
-const VALID_RELATION_TYPES = new Set<RelationType>([
-  'oneToOne',
-  'oneToMany',
-  'manyToOne',
-  'manyToMany',
-]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseCopyBody(raw: unknown): { ok: true; body: CopyEndpointBody } | { ok: false; error: string } {
-  if (!isRecord(raw)) {
+function parseCopyBody(
+  raw: unknown,
+): { ok: true; body: CopyEndpointBody } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
     return { ok: false, error: 'Request body must be a JSON object.' };
   }
 
@@ -67,13 +57,21 @@ function parseCopyBody(raw: unknown): { ok: true; body: CopyEndpointBody } | { o
     return { ok: false, error: 'Field "index" must be a non-negative integer.' };
   }
 
+  const componentUid = raw['componentUid'];
+  if (componentUid !== undefined && typeof componentUid !== 'string') {
+    return { ok: false, error: 'Field "componentUid" must be a string when provided.' };
+  }
+
   const locale = raw['locale'];
   if (locale !== undefined && locale !== null && typeof locale !== 'string') {
     return { ok: false, error: 'Field "locale" must be a string or null.' };
   }
 
   const status = raw['status'];
-  if (status !== undefined && (typeof status !== 'string' || !VALID_STATUSES.has(status as DocumentStatus))) {
+  if (
+    status !== undefined &&
+    (typeof status !== 'string' || !VALID_STATUSES.has(status as DocumentStatus))
+  ) {
     return { ok: false, error: 'Field "status" must be "draft" or "published".' };
   }
 
@@ -85,6 +83,7 @@ function parseCopyBody(raw: unknown): { ok: true; body: CopyEndpointBody } | { o
       slotName,
       slotKind: slotKind as SlotKind,
       ...(index !== undefined ? { index } : {}),
+      ...(componentUid !== undefined ? { componentUid } : {}),
       ...(locale !== undefined ? { locale: locale as string | null } : {}),
       ...(status !== undefined ? { status: status as DocumentStatus } : {}),
       sourceOrigin,
@@ -96,97 +95,10 @@ interface PermissionCheckerService {
   create: (params: { userAbility: unknown; model: string }) => StrapiPermissionChecker;
 }
 
-function parseExternalRef(raw: unknown): ExternalRef | null {
-  if (!isRecord(raw)) {
-    return null;
-  }
-
-  const kind = raw['kind'];
-  const path = raw['path'];
-  if (typeof path !== 'string' || path.trim().length === 0) {
-    return null;
-  }
-
-  if (kind === 'media') {
-    const multiple = raw['multiple'];
-    const ids = raw['ids'];
-    if (typeof multiple !== 'boolean' || !Array.isArray(ids)) {
-      return null;
-    }
-    const parsedIds: number[] = [];
-    for (const id of ids) {
-      if (typeof id !== 'number' || !Number.isFinite(id)) {
-        return null;
-      }
-      parsedIds.push(id);
-    }
-    const metadata = Array.isArray(raw['metadata']) ? raw['metadata'] : [];
-    const mediaRef: ExternalMediaRef = {
-      kind: 'media',
-      path,
-      multiple,
-      ids: parsedIds,
-      metadata: metadata as ExternalMediaRef['metadata'],
-    };
-    return mediaRef;
-  }
-
-  if (kind === 'relation') {
-    const targetUid = raw['targetUid'];
-    const relationType = raw['relationType'];
-    const isLocalizedTarget = raw['isLocalizedTarget'];
-    const items = raw['items'];
-    if (
-      typeof targetUid !== 'string' ||
-      targetUid.trim().length === 0 ||
-      typeof relationType !== 'string' ||
-      !VALID_RELATION_TYPES.has(relationType as RelationType) ||
-      typeof isLocalizedTarget !== 'boolean' ||
-      !Array.isArray(items)
-    ) {
-      return null;
-    }
-    const parsedItems: RelationTargetRefItem[] = [];
-    for (const item of items) {
-      if (!isRecord(item)) {
-        return null;
-      }
-      const nextItem: RelationTargetRefItem = {};
-      if (typeof item['id'] === 'number' && Number.isFinite(item['id'])) {
-        nextItem.id = item['id'];
-      }
-      if (typeof item['documentId'] === 'string' && item['documentId'].length > 0) {
-        nextItem.documentId = item['documentId'];
-      }
-      if (typeof item['mainField'] === 'string') {
-        nextItem.mainField = item['mainField'];
-      }
-      if (typeof item['publishedAt'] === 'string' || item['publishedAt'] === null) {
-        nextItem.publishedAt = item['publishedAt'];
-      }
-      if (typeof item['locale'] === 'string' || item['locale'] === null) {
-        nextItem.locale = item['locale'];
-      }
-      parsedItems.push(nextItem);
-    }
-    const relRef: ExternalRelationRef = {
-      kind: 'relation',
-      path,
-      targetUid,
-      relationType: relationType as RelationType,
-      isLocalizedTarget,
-      items: parsedItems,
-    };
-    return relRef;
-  }
-
-  return null;
-}
-
 function parseResolveBody(
   raw: unknown,
 ): { ok: true; body: ResolveEndpointBody } | { ok: false; error: string } {
-  if (!isRecord(raw)) {
+  if (!isPlainObject(raw)) {
     return { ok: false, error: 'Request body must be a JSON object.' };
   }
 
@@ -218,13 +130,11 @@ function parseResolveBody(
     return { ok: false, error: 'Field "externalRefs" must be an array.' };
   }
 
-  const externalRefs: ExternalRef[] = [];
   for (let i = 0; i < rawRefs.length; i += 1) {
-    const parsedRef = parseExternalRef(rawRefs[i]);
-    if (!parsedRef) {
-      return { ok: false, error: `Invalid External Reference at index ${i}.` };
+    const err = validateExternalRef(rawRefs[i], i);
+    if (err) {
+      return { ok: false, error: err };
     }
-    externalRefs.push(parsedRef);
   }
 
   return {
@@ -234,13 +144,35 @@ function parseResolveBody(
       sourceLocale: (sourceLocale as string | null | undefined) ?? null,
       targetLocale: (targetLocale as string | null | undefined) ?? null,
       ...(targetStatus !== undefined ? { targetStatus: targetStatus as DocumentStatus } : {}),
-      externalRefs,
+      externalRefs: rawRefs as ExternalRef[],
     },
   };
 }
 
 const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
+  async config(ctx: KoaAdminContext): Promise<void> {
+    if (!ctx.state?.userAbility) {
+      ctx.forbidden('Admin authentication and permissions are required.');
+      return;
+    }
+
+    const copierService = strapi
+      .plugin('component-copier')
+      .service('copier') as ReturnType<typeof copierServiceFactory>;
+    const pluginConfig = copierService.getConfig();
+
+    ctx.status = 200;
+    ctx.body = {
+      maxHistoryItems: pluginConfig.maxHistoryItems,
+    };
+  },
+
   async copy(ctx: KoaAdminContext): Promise<void> {
+    if (!ctx.state?.userAbility) {
+      ctx.forbidden('Admin authentication and permissions are required.');
+      return;
+    }
+
     const parsed = parseCopyBody(ctx.request.body);
     if (!parsed.ok) {
       ctx.badRequest(parsed.error);
@@ -286,10 +218,16 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     ctx.body = {
       item: result.item,
       warnings: result.warnings,
+      maxHistoryItems: result.maxHistoryItems,
     };
   },
 
   async resolve(ctx: KoaAdminContext): Promise<void> {
+    if (!ctx.state?.userAbility) {
+      ctx.forbidden('Admin authentication and permissions are required.');
+      return;
+    }
+
     const parsed = parseResolveBody(ctx.request.body);
     if (!parsed.ok) {
       ctx.badRequest(parsed.error);
@@ -317,6 +255,7 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
 
     const result = await copierService.resolveExternalReferences({
       ...body,
+      userAbility: ctx.state.userAbility,
       createPermissionChecker: (model: string) =>
         permissionCheckerService.create({
           userAbility: ctx.state.userAbility,

@@ -1,4 +1,5 @@
 export * from './types';
+export * from './utils';
 export * from './populate';
 export * from './sanitizer';
 export * from './clipboard';

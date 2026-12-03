@@ -91,6 +91,7 @@ export interface CopyComponentRequestBody {
   slotName: string;
   slotKind: SlotKind;
   index?: number;
+  componentUid?: string;
   locale?: string | null;
   sourceOrigin: string;
 }

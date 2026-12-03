@@ -1,8 +1,10 @@
-import type {
-  ComponentSchema,
-  ExternalRef,
-  SchemaRegistry,
-  SlotKind,
+import {
+  deepClone,
+  isPlainObject,
+  type ComponentSchema,
+  type ExternalRef,
+  type SchemaRegistry,
+  type SlotKind,
 } from '@strapi-plugin-component-copier/core';
 import { hydrateV4ExternalRefs } from './external-refs';
 
@@ -16,24 +18,6 @@ const STRIPPED_METADATA_KEYS = new Set([
   'createdBy',
   'updatedBy',
 ]);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => deepClone(item)) as unknown as T;
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    cloned[k] = deepClone(v);
-  }
-  return cloned as T;
-}
 
 function extractMaxNumericKey(list: unknown): number {
   if (!Array.isArray(list)) {

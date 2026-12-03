@@ -1,4 +1,5 @@
 import type { SlotKind } from './types';
+import { deepClone } from './utils';
 
 export type PastePlacement =
   | { mode: 'bottom' }
@@ -33,20 +34,6 @@ export type ApplyPastePlacementResult =
       reason: PastePlacementErrorReason;
       message: string;
     };
-
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => deepClone(item)) as unknown as T;
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    cloned[k] = deepClone(v);
-  }
-  return cloned as T;
-}
 
 export function applyPastePlacement(
   options: ApplyPastePlacementOptions,

@@ -1,11 +1,14 @@
 import {
   DEFAULT_MAX_DEPTH,
+  DEFAULT_MAX_HISTORY_ITEMS,
   buildSlotPopulate,
+  isPlainObject,
   sanitizeComponentSnapshot,
   type ClipboardItemV1,
   type CopierWarning,
   type SlotKind,
 } from '@strapi-plugin-component-copier/core';
+import type { ComponentCopierPluginConfig } from '../config';
 import { buildSchemaRegistryFromStrapi } from '../schema';
 import {
   resolveExternalReferences,
@@ -23,6 +26,7 @@ export type CopyServiceResult =
       ok: true;
       item: ClipboardItemV1;
       warnings: CopierWarning[];
+      maxHistoryItems: number;
     }
   | {
       ok: false;
@@ -35,24 +39,32 @@ export interface CopyServiceParams extends CopyComponentRequestBody {
 }
 
 export interface CopierService {
+  getConfig: () => ComponentCopierPluginConfig;
   copyComponent: (params: CopyServiceParams) => Promise<CopyServiceResult>;
   resolveReferences: (params: ResolveServiceParams) => Promise<ResolveServiceResult>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function resolveMaxDepth(strapi: StrapiV4Instance): number {
-  const fromPlugin = strapi.plugin('component-copier')?.config?.<number>('maxDepth');
+function readPositiveIntConfig(
+  strapi: StrapiV4Instance,
+  key: 'maxDepth' | 'maxHistoryItems',
+  fallback: number,
+): number {
+  const fromPlugin = strapi.plugin('component-copier')?.config?.<number>(key);
   if (typeof fromPlugin === 'number' && Number.isInteger(fromPlugin) && fromPlugin >= 1) {
     return fromPlugin;
   }
-  const fromConfig = strapi.config?.get<number>('plugin.component-copier.maxDepth');
+  const fromConfig = strapi.config?.get<number>(`plugin.component-copier.${key}`);
   if (typeof fromConfig === 'number' && Number.isInteger(fromConfig) && fromConfig >= 1) {
     return fromConfig;
   }
-  return DEFAULT_MAX_DEPTH;
+  return fallback;
+}
+
+function resolvePluginConfig(strapi: StrapiV4Instance): ComponentCopierPluginConfig {
+  return {
+    maxDepth: readPositiveIntConfig(strapi, 'maxDepth', DEFAULT_MAX_DEPTH),
+    maxHistoryItems: readPositiveIntConfig(strapi, 'maxHistoryItems', DEFAULT_MAX_HISTORY_ITEMS),
+  };
 }
 
 function matchesExpectedSlotKind(
@@ -69,9 +81,22 @@ function matchesExpectedSlotKind(
 }
 
 export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
+  getConfig(): ComponentCopierPluginConfig {
+    return resolvePluginConfig(strapi);
+  },
+
   async copyComponent(params: CopyServiceParams): Promise<CopyServiceResult> {
-    const { modelUid, entryId, slotName, slotKind, index, locale, sourceOrigin, userAbility } =
-      params;
+    const {
+      modelUid,
+      entryId,
+      slotName,
+      slotKind,
+      index,
+      componentUid: componentUidHint,
+      locale,
+      sourceOrigin,
+      userAbility,
+    } = params;
 
     if (!userAbility) {
       return { ok: false, status: 403, message: 'Admin authentication and permissions are required.' };
@@ -129,13 +154,23 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
 
     // 3. Build targeted single-slot populate (ADR-0003) with strapiMajor: 4
     const registry = buildSchemaRegistryFromStrapi(strapi);
-    const maxDepth = resolveMaxDepth(strapi);
+    const pluginConfig = resolvePluginConfig(strapi);
+    const { maxDepth, maxHistoryItems } = pluginConfig;
+    const validHint =
+      slotKind === 'dynamiczone' &&
+      slotAttr.type === 'dynamiczone' &&
+      typeof componentUidHint === 'string' &&
+      slotAttr.components.includes(componentUidHint)
+        ? componentUidHint
+        : undefined;
+
     const { populate } = buildSlotPopulate({
       registry,
       modelUid,
       slotName,
       maxDepth,
       strapiMajor: 4,
+      ...(validHint ? { targetComponentUids: [validHint] } : {}),
     });
 
     // Obtain row-level permission filters without passing server-built populate through
@@ -144,26 +179,29 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
     const permissionQuery = permissionChecker.sanitizedQuery?.read
       ? await permissionChecker.sanitizedQuery.read({})
       : {};
-    const sanitizedParams: Record<string, unknown> = {
-      ...permissionQuery,
-      populate,
+
+    const fetchEntity = async (
+      slotPopulate: Record<string, unknown>,
+    ): Promise<Record<string, unknown> | null> => {
+      const sanitizedParams: Record<string, unknown> = {
+        ...permissionQuery,
+        populate: slotPopulate,
+      };
+      if (isSingleType) {
+        const singleResult = await strapi.entityService.findMany(modelUid, {
+          ...sanitizedParams,
+          ...(locale ? { locale } : {}),
+        });
+        if (Array.isArray(singleResult)) {
+          return singleResult[0] ?? null;
+        }
+        return isPlainObject(singleResult) ? singleResult : null;
+      }
+      return strapi.entityService.findOne(modelUid, entryId!, sanitizedParams);
     };
 
     // 4. Load Source Entry with targeted populate
-    let entity: Record<string, unknown> | null = null;
-    if (isSingleType) {
-      const singleResult = await strapi.entityService.findMany(modelUid, {
-        ...sanitizedParams,
-        ...(locale ? { locale } : {}),
-      });
-      if (Array.isArray(singleResult)) {
-        entity = singleResult[0] ?? null;
-      } else if (isRecord(singleResult)) {
-        entity = singleResult;
-      }
-    } else {
-      entity = await strapi.entityService.findOne(modelUid, entryId!, sanitizedParams);
-    }
+    let entity = await fetchEntity(populate);
 
     if (!entity) {
       return {
@@ -171,6 +209,34 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
         status: 404,
         message: `Source Entry "${modelUid}" (${String(entryId ?? 'single')}) was not found.`,
       };
+    }
+
+    // If the client's DZ componentUid hint was stale (e.g. unsaved form reorder), re-fetch the persisted UID
+    if (validHint && slotKind === 'dynamiczone' && index !== undefined) {
+      const rawList = entity[slotName];
+      const rawEntry = Array.isArray(rawList) ? rawList[index] : undefined;
+      const persistedUid =
+        isPlainObject(rawEntry) && typeof rawEntry['__component'] === 'string'
+          ? rawEntry['__component']
+          : undefined;
+      if (persistedUid && persistedUid !== validHint) {
+        const { populate: exactPopulate } = buildSlotPopulate({
+          registry,
+          modelUid,
+          slotName,
+          maxDepth,
+          strapiMajor: 4,
+          targetComponentUids: [persistedUid],
+        });
+        entity = await fetchEntity(exactPopulate);
+        if (!entity) {
+          return {
+            ok: false,
+            status: 404,
+            message: `Source Entry "${modelUid}" (${String(entryId ?? 'single')}) was not found.`,
+          };
+        }
+      }
     }
 
     // 5. Row-level read RBAC check
@@ -211,7 +277,7 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
         };
       }
       const candidate = slotValue[index];
-      if (!isRecord(candidate) || typeof candidate['__component'] !== 'string') {
+      if (!isPlainObject(candidate) || typeof candidate['__component'] !== 'string') {
         return {
           ok: false,
           status: 404,
@@ -235,7 +301,7 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
         };
       }
       const candidate = slotValue[index];
-      if (!isRecord(candidate)) {
+      if (!isPlainObject(candidate)) {
         return {
           ok: false,
           status: 404,
@@ -245,7 +311,7 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       rawComponent = candidate;
       componentUid = slotAttr.component;
     } else {
-      if (!isRecord(slotValue) || slotAttr.type !== 'component') {
+      if (!isPlainObject(slotValue) || slotAttr.type !== 'component') {
         return {
           ok: false,
           status: 404,
@@ -281,6 +347,7 @@ export default ({ strapi }: { strapi: StrapiV4Instance }): CopierService => ({
       ok: true,
       item,
       warnings,
+      maxHistoryItems,
     };
   },
 

@@ -347,4 +347,90 @@ describe('createCopierController (framework-free UI controller state machine)', 
 
     unsub();
   });
+
+  it('propagates dynamic setMaxHistoryItems and copy response maxHistoryItems to Clipboard History and controller state', async () => {
+    const registry = createPageSchemaRegistry();
+    const storage = createMemoryStorage();
+    const historyStore = createClipboardHistoryStore({ storage });
+
+    let copySeq = 0;
+    const controller = createCopierController({
+      historyStore,
+      currentOrigin: 'https://cms.example.com',
+      getContext: () => ({
+        modelUid: 'api::page.page',
+        targetSchema: registry.contentTypes['api::page.page']!,
+        registry,
+        isCreatingEntry: false,
+        isDirty: false,
+        currentLocale: 'en',
+        slotValues: { contentSections: [] },
+      }),
+      transport: {
+        async copyComponent(req) {
+          copySeq += 1;
+          const sanitized = sanitizeComponentSnapshot({
+            registry,
+            componentUid: 'sections.hero',
+            rawComponent: { heading: `Hero #${copySeq}` },
+            strapiMajor: 5,
+            sourceOrigin: req.sourceOrigin,
+            sourceModelUid: req.modelUid,
+            sourceSlot: req.slotName,
+            sourceSlotKind: req.slotKind,
+            sourceLocale: req.locale,
+            clipId: `clip-copy-${copySeq}`,
+          });
+          return {
+            ...sanitized,
+            maxHistoryItems: 2,
+          };
+        },
+        resolveReferences: async () => ({ resolvedRefs: [], warnings: [] }),
+      },
+      onInjectPaste: () => {},
+    });
+
+    expect(controller.getState().maxHistoryItems).toBe(10);
+
+    // Explicitly apply config override before JSON import
+    controller.setMaxHistoryItems(3);
+    expect(controller.getState().maxHistoryItems).toBe(3);
+
+    for (let i = 1; i <= 4; i += 1) {
+      const { item } = sanitizeComponentSnapshot({
+        registry,
+        componentUid: 'sections.hero',
+        rawComponent: { heading: `Imported #${i}` },
+        strapiMajor: 5,
+        sourceOrigin: 'https://cms.example.com',
+        sourceModelUid: 'api::page.page',
+        sourceSlot: 'contentSections',
+        sourceSlotKind: 'dynamiczone',
+        sourceLocale: 'en',
+        clipId: `clip-import-${i}`,
+      });
+      const res = controller.importClipJson(JSON.stringify(item));
+      expect(res.ok).toBe(true);
+    }
+
+    expect(controller.getState().history.map((c) => c.clipId)).toEqual([
+      'clip-import-4',
+      'clip-import-3',
+      'clip-import-2',
+    ]);
+
+    // Copy response carrying maxHistoryItems: 2 updates limit and trims FIFO
+    const copyRes = await controller.copySlotItem({
+      slotName: 'contentSections',
+      slotKind: 'dynamiczone',
+      index: 0,
+    });
+    expect(copyRes.ok).toBe(true);
+    expect(controller.getState().maxHistoryItems).toBe(2);
+    expect(controller.getState().history.map((c) => c.clipId)).toEqual([
+      'clip-copy-1',
+      'clip-import-4',
+    ]);
+  });
 });

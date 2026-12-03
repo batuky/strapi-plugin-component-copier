@@ -1,6 +1,8 @@
 import {
   applyExternalRefsToData,
   applyOriginGuard,
+  deepClone,
+  isPlainObject,
   type ClipboardItemV1,
   type ExternalMediaRef,
   type ExternalRef,
@@ -29,24 +31,6 @@ export interface CrossOriginPreviewInfo {
   currentOrigin: string;
   strippedMediaCount: number;
   strippedRelationCount: number;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => deepClone(item)) as unknown as T;
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    cloned[k] = deepClone(v);
-  }
-  return cloned as T;
 }
 
 function incrementFractionalInteger(intPart: string): string {
@@ -154,6 +138,27 @@ export function formatV4RelationRef(
   });
 }
 
+function extractMainFieldFromMetadata(
+  compMeta: Record<string, unknown> | undefined,
+  attrName: string,
+): string | undefined {
+  const attrMeta = compMeta?.[attrName];
+  if (!isPlainObject(attrMeta)) {
+    return undefined;
+  }
+  for (const section of ['edit', 'list'] as const) {
+    const sectionMeta = attrMeta[section];
+    if (!isPlainObject(sectionMeta)) {
+      continue;
+    }
+    const mainField = sectionMeta['mainField'];
+    if (isPlainObject(mainField) && typeof mainField['name'] === 'string' && mainField['name'].length > 0) {
+      return mainField['name'];
+    }
+  }
+  return undefined;
+}
+
 function resolveRelationMainFieldName(
   registry: SchemaRegistry,
   rootComponentUid: string,
@@ -178,23 +183,9 @@ function resolveRelationMainFieldName(
   }
 
   if (leafAttr && componentMetadatas) {
-    const compMeta = componentMetadatas[currentCompUid];
-    const attrMeta = isPlainObject(compMeta?.[leafAttr])
-      ? (compMeta![leafAttr] as Record<string, unknown>)
-      : undefined;
-    const editMeta = isPlainObject(attrMeta?.['edit'])
-      ? (attrMeta!['edit'] as Record<string, unknown>)
-      : undefined;
-    const listMeta = isPlainObject(attrMeta?.['list'])
-      ? (attrMeta!['list'] as Record<string, unknown>)
-      : undefined;
-    const mainFieldObj = isPlainObject(editMeta?.['mainField'])
-      ? (editMeta!['mainField'] as Record<string, unknown>)
-      : isPlainObject(listMeta?.['mainField'])
-        ? (listMeta!['mainField'] as Record<string, unknown>)
-        : undefined;
-    if (typeof mainFieldObj?.['name'] === 'string' && mainFieldObj['name'].length > 0) {
-      return mainFieldObj['name'];
+    const fromMeta = extractMainFieldFromMetadata(componentMetadatas[currentCompUid], leafAttr);
+    if (fromMeta) {
+      return fromMeta;
     }
   }
 

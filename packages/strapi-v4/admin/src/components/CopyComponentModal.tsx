@@ -27,7 +27,12 @@ export interface CopyComponentModalProps {
   totalBlockCount: number;
   lastError: string | null;
   onSearchChange: (query: string) => void;
-  onCopyBlock: (slotName: string, slotKind: SlotKind, index?: number) => void;
+  onCopyBlock: (
+    slotName: string,
+    slotKind: SlotKind,
+    index?: number,
+    componentUid?: string,
+  ) => void;
   onClose: () => void;
 }
 
@@ -188,7 +193,14 @@ export const CopyComponentModal: React.FC<CopyComponentModalProps> = ({
                         startIcon={<Duplicate />}
                         loading={isCopying}
                         disabled={isCopying}
-                        onClick={() => onCopyBlock(block.slotName, block.slotKind, block.index)}
+                        onClick={() =>
+                          onCopyBlock(
+                            block.slotName,
+                            block.slotKind,
+                            block.index,
+                            block.slotKind === 'dynamiczone' ? block.componentUid : undefined,
+                          )
+                        }
                       >
                         {formatMessage({
                           id: getTrad(isCopying ? 'copyModal.copying' : 'copyModal.copyAction'),

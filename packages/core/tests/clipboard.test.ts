@@ -200,4 +200,41 @@ describe('Clipboard Item JSON validation & Clipboard History store', () => {
     });
     expect(recoveredStore.list()).toEqual([]);
   });
+
+  it('supports updating maxHistoryItems dynamically via setMaxHistoryItems and enforces FIFO trimming cleanly', () => {
+    const storage = createMemoryStorage();
+    const store = createClipboardHistoryStore({ storage });
+
+    expect(store.getMaxHistoryItems()).toBe(10);
+    for (let i = 1; i <= 5; i += 1) {
+      store.add(makeClip(i));
+    }
+    expect(store.list().map((c) => c.clipId)).toEqual(['clip-5', 'clip-4', 'clip-3', 'clip-2', 'clip-1']);
+
+    // Lowering the limit trims oldest items FIFO and persists the trimmed list
+    const trimmed = store.setMaxHistoryItems(3);
+    expect(store.getMaxHistoryItems()).toBe(3);
+    expect(trimmed.map((c) => c.clipId)).toEqual(['clip-5', 'clip-4', 'clip-3']);
+    expect(store.list().map((c) => c.clipId)).toEqual(['clip-5', 'clip-4', 'clip-3']);
+
+    // Subsequent add & JSON import respect the updated bound
+    store.add(makeClip(6));
+    expect(store.list().map((c) => c.clipId)).toEqual(['clip-6', 'clip-5', 'clip-4']);
+
+    const imported = store.importJson(serializeClipboardItem(makeClip(7)));
+    expect(imported.ok).toBe(true);
+    expect(store.list().map((c) => c.clipId)).toEqual(['clip-7', 'clip-6', 'clip-5']);
+
+    // Raising the limit allows growing up to the new bound
+    store.setMaxHistoryItems(5);
+    expect(store.getMaxHistoryItems()).toBe(5);
+    store.add(makeClip(8));
+    store.add(makeClip(9));
+    expect(store.list().map((c) => c.clipId)).toEqual(['clip-9', 'clip-8', 'clip-7', 'clip-6', 'clip-5']);
+
+    // Invalid bounds are ignored safely
+    store.setMaxHistoryItems(0);
+    store.setMaxHistoryItems(Number.NaN);
+    expect(store.getMaxHistoryItems()).toBe(5);
+  });
 });
