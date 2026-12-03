@@ -14,6 +14,7 @@ import { useComponentCopier } from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
 import { getTrad } from '../utils/trad';
 import { CopyComponentModal } from './CopyComponentModal';
+import { PasteWarningsSummary } from './ExternalRefWarnings';
 import { PasteComponentModal } from './PasteComponentModal';
 
 export const ComponentCopierPanel: React.FC = () => {
@@ -114,6 +115,10 @@ export const ComponentCopierPanel: React.FC = () => {
             defaultMessage: enMessages['panel.pasteButton'],
           })}
         </Button>
+
+        {copier.state.lastPasteSummary && copier.state.lastPasteSummary.warnings.length > 0 && (
+          <PasteWarningsSummary warnings={copier.state.lastPasteSummary.warnings} />
+        )}
       </Flex>
 
       {copier.state.modal === 'copy' && (
@@ -135,6 +140,7 @@ export const ComponentCopierPanel: React.FC = () => {
       {copier.state.modal === 'paste' && (
         <PasteComponentModal
           selectedClip={copier.selectedClip}
+          crossOriginPreview={copier.crossOriginPreview}
           compatibleSlots={copier.compatibleSlots}
           selectedTargetSlot={copier.state.selectedTargetSlot}
           targetSlotItems={copier.targetSlotItems}

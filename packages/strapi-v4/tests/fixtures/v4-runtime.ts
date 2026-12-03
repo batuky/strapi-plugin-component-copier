@@ -1,15 +1,20 @@
 import type { SchemaRegistry } from '@strapi-plugin-component-copier/core';
 
 export interface FakePermissionCheckerRules {
-  canReadModel?: boolean;
-  canReadEntity?: (entity: Record<string, unknown>) => boolean;
-  canReadField?: (entity: Record<string, unknown>, field: string) => boolean;
-  sanitizeOutput?: (entity: Record<string, unknown>) => Record<string, unknown>;
+  canReadModel?: boolean | ((model: string) => boolean);
+  canReadEntity?: (entity: Record<string, unknown>, model: string) => boolean;
+  canReadField?: (entity: Record<string, unknown>, field: string, model: string) => boolean;
+  sanitizeOutput?: (entity: Record<string, unknown>, model: string) => Record<string, unknown>;
 }
 
 export interface FakeFindOneCall {
   uid: string;
   id: string | number;
+  params: Record<string, unknown>;
+}
+
+export interface FakeFindManyCall {
+  uid: string;
   params: Record<string, unknown>;
 }
 
@@ -72,6 +77,25 @@ export function createV4SchemaFixtures(): SchemaRegistry {
           title: { type: 'string' },
           slug: { type: 'uid' },
           body: { type: 'richtext' },
+        },
+      },
+      'api::tag.tag': {
+        uid: 'api::tag.tag',
+        mainField: 'name',
+        options: { draftAndPublish: false },
+        pluginOptions: { i18n: { localized: false } },
+        attributes: {
+          name: { type: 'string' },
+          code: { type: 'string' },
+        },
+      },
+      'api::privilege.privilege': {
+        uid: 'api::privilege.privilege',
+        mainField: 'label',
+        options: { draftAndPublish: true },
+        pluginOptions: { i18n: { localized: false } },
+        attributes: {
+          label: { type: 'string' },
         },
       },
     },
@@ -179,6 +203,7 @@ export function createV4SchemaFixtures(): SchemaRegistry {
 export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = {}) {
   const schema = createV4SchemaFixtures();
   const findOneCalls: FakeFindOneCall[] = [];
+  const findManyCalls: FakeFindManyCall[] = [];
   const entries = options.entries ?? {};
   const perms = options.permissions ?? {};
   const configValues = {
@@ -191,6 +216,7 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
     contentTypes[uid] = {
       uid: ct.uid,
       kind: 'collectionType',
+      mainField: ct.mainField,
       attributes: ct.attributes,
       options: ct.options,
       pluginOptions: ct.pluginOptions,
@@ -210,16 +236,20 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
   const permissionCheckerService = {
     create({ userAbility, model }: { userAbility: unknown; model: string }) {
       const hasAbility = Boolean(userAbility);
-      const canModel = hasAbility && (perms.canReadModel ?? true);
+      const canModel =
+        hasAbility &&
+        (typeof perms.canReadModel === 'function'
+          ? perms.canReadModel(model)
+          : (perms.canReadModel ?? true));
 
       const canRead = (entity?: Record<string, unknown>, field?: string): boolean => {
         if (!canModel) {
           return false;
         }
-        if (entity && perms.canReadEntity && !perms.canReadEntity(entity)) {
+        if (entity && perms.canReadEntity && !perms.canReadEntity(entity, model)) {
           return false;
         }
-        if (entity && field && perms.canReadField && !perms.canReadField(entity, field)) {
+        if (entity && field && perms.canReadField && !perms.canReadField(entity, field, model)) {
           return false;
         }
         return Boolean(model);
@@ -236,7 +266,7 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
           read: async (query: Record<string, unknown>) => query,
         },
         sanitizeOutput: async (entity: Record<string, unknown>) =>
-          perms.sanitizeOutput ? perms.sanitizeOutput(entity) : entity,
+          perms.sanitizeOutput ? perms.sanitizeOutput(entity, model) : entity,
       };
     },
   };
@@ -266,8 +296,41 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
         return entries[uid]?.[id] ?? entries[uid]?.[String(id)] ?? null;
       },
       async findMany(uid: string, params: Record<string, unknown> = {}) {
-        findOneCalls.push({ uid, id: 'single', params });
+        findManyCalls.push({ uid, params });
+        const filters = params['filters'] as Record<string, unknown> | undefined;
+        const idFilter = filters?.['id'] as { $in?: Array<number | string> } | undefined;
         const modelEntries = entries[uid];
+
+        if (idFilter && Array.isArray(idFilter.$in)) {
+          if (!modelEntries) {
+            return [];
+          }
+          const wantedIds = new Set(idFilter.$in.map((id) => Number(id)));
+          const modelDef = contentTypes[uid];
+          const isLocalized =
+            (modelDef?.['pluginOptions'] as { i18n?: { localized?: boolean } } | undefined)?.i18n
+              ?.localized === true;
+          const requestedLocale = params['locale'];
+
+          const matched: Array<Record<string, unknown>> = [];
+          for (const entry of Object.values(modelEntries)) {
+            if (!wantedIds.has(Number(entry['id']))) {
+              continue;
+            }
+            // Simulate Strapi v4 i18n entityService default locale filter when locale !== 'all'
+            if (isLocalized && requestedLocale !== 'all') {
+              const effectiveLocale = typeof requestedLocale === 'string' ? requestedLocale : 'en';
+              if (entry['locale'] && entry['locale'] !== effectiveLocale) {
+                continue;
+              }
+            }
+            matched.push(structuredClone(entry));
+          }
+          return matched;
+        }
+
+        // Single-type lookup path (legacy findMany without $in filter)
+        findOneCalls.push({ uid, id: 'single', params });
         if (!modelEntries) {
           return null;
         }
@@ -305,7 +368,7 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
     },
   };
 
-  return { strapi, findOneCalls };
+  return { strapi, findOneCalls, findManyCalls };
 }
 
 export interface FakeKoaContext {

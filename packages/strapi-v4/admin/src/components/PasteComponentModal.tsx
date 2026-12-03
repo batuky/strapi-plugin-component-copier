@@ -23,7 +23,9 @@ import type {
 } from '@strapi-plugin-component-copier/core';
 import type { CopyableSlotBlock } from '../hooks/useComponentCopier';
 import enMessages from '../translations/en.json';
+import type { CrossOriginPreviewInfo } from '../utils/external-refs';
 import { getTrad } from '../utils/trad';
+import { CrossOriginWarningBanner } from './ExternalRefWarnings';
 
 const StyledSelect = styled.select`
   width: 100%;
@@ -37,6 +39,7 @@ const StyledSelect = styled.select`
 
 export interface PasteComponentModalProps {
   selectedClip: ClipboardItemV1 | null;
+  crossOriginPreview?: CrossOriginPreviewInfo | null;
   compatibleSlots: SlotCompatibilityResult[];
   selectedTargetSlot: string | null;
   targetSlotItems: CopyableSlotBlock[];
@@ -51,6 +54,7 @@ export interface PasteComponentModalProps {
 
 export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
   selectedClip,
+  crossOriginPreview = null,
   compatibleSlots,
   selectedTargetSlot,
   targetSlotItems,
@@ -134,6 +138,8 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
                   </Typography>
                 </Flex>
               </Box>
+
+              <CrossOriginWarningBanner preview={crossOriginPreview} />
 
               {validSlots.length === 0 ? (
                 <Alert variant="danger" title={selectedClip.componentUid}>
