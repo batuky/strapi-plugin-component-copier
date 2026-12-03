@@ -26,6 +26,14 @@ const routes: PluginRoutes = {
           policies: ['admin::isAuthenticatedAdmin'],
         },
       },
+      {
+        method: 'POST',
+        path: '/resolve',
+        handler: 'copier.resolve',
+        config: {
+          policies: ['admin::isAuthenticatedAdmin'],
+        },
+      },
     ],
   },
 };

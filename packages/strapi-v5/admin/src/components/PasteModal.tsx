@@ -35,6 +35,8 @@ export function PasteModal({ copier }: PasteModalProps) {
     selectedSlotCompatibility,
     targetSlotItems,
     isSelectedClipCrossOrigin,
+    isSelectedClipCrossLocale,
+    currentLocale,
     closeModal,
     selectClip,
     selectTargetSlot,
@@ -237,6 +239,22 @@ export function PasteModal({ copier }: PasteModalProps) {
                                     'Cross-origin Clipboard Item ({sourceOrigin}). External References (Media Assets and Relation Targets) will be stripped on paste.',
                                 },
                                 { sourceOrigin: selectedClip.sourceOrigin },
+                              )}
+                            </Alert>
+                          )}
+
+                          {isSelectedClipCrossLocale && selectedClip.sourceLocale && currentLocale && (
+                            <Alert variant="default">
+                              {formatMessage(
+                                {
+                                  id: getTranslation('pasteModal.crossLocaleNotice'),
+                                  defaultMessage:
+                                    'Cross-locale paste ({sourceLocale} → {targetLocale}). Localized Relation Targets will be resolved to "{targetLocale}" automatically.',
+                                },
+                                {
+                                  sourceLocale: selectedClip.sourceLocale,
+                                  targetLocale: currentLocale,
+                                },
                               )}
                             </Alert>
                           )}
@@ -522,15 +540,20 @@ export function PasteModal({ copier }: PasteModalProps) {
               disabled={!canPasteSelected}
               onClick={() => void paste()}
             >
-              {state.busy === 'resolving' || state.busy === 'pasting'
+              {state.busy === 'resolving'
                 ? formatMessage({
-                    id: getTranslation('pasteModal.pastingAction'),
-                    defaultMessage: 'Pasting…',
+                    id: getTranslation('pasteModal.resolvingAction'),
+                    defaultMessage: 'Resolving references…',
                   })
-                : formatMessage({
-                    id: getTranslation('pasteModal.pasteAction'),
-                    defaultMessage: 'Paste into Form',
-                  })}
+                : state.busy === 'pasting'
+                  ? formatMessage({
+                      id: getTranslation('pasteModal.pastingAction'),
+                      defaultMessage: 'Pasting…',
+                    })
+                  : formatMessage({
+                      id: getTranslation('pasteModal.pasteAction'),
+                      defaultMessage: 'Paste into Form',
+                    })}
             </Button>
           )}
         </Modal.Footer>

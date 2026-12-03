@@ -11,6 +11,7 @@ import {
   type CopierEntryContext,
   type CopyActionResult,
   type DocumentStatus,
+  type ExternalRef,
   type PasteOutcome,
   type PasteOverrides,
   type PastePlacement,
@@ -156,8 +157,16 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     if (typeof panelProps.document?.['locale'] === 'string') {
       return panelProps.document['locale'];
     }
+    if (typeof window !== 'undefined' && window.location?.search) {
+      const urlLocale = new URLSearchParams(window.location.search).get('plugins[i18n][locale]');
+      if (urlLocale && urlLocale.length > 0) {
+        return urlLocale;
+      }
+    }
     return null;
   }, [getValues, panelProps.document, schemaData.targetSchema]);
+
+  const resolvedMainFieldsRef = React.useRef<Record<string, string>>({});
 
   const contextRef = React.useRef<{
     getEntryContext: () => CopierEntryContext;
@@ -230,9 +239,27 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
           };
         },
         async resolveReferences(request) {
+          const response = await contextRef.current.post('/component-copier/resolve', {
+            targetModelUid: request.targetModelUid,
+            sourceLocale: request.sourceLocale,
+            targetLocale: request.targetLocale,
+            ...(request.targetStatus !== undefined ? { targetStatus: request.targetStatus } : {}),
+            externalRefs: request.externalRefs,
+          });
+          const data = response.data as {
+            resolvedRefs: ExternalRef[];
+            warnings?: CopierControllerState['lastWarnings'];
+            targetMainFields?: Record<string, string>;
+          };
+          if (data.targetMainFields) {
+            resolvedMainFieldsRef.current = {
+              ...resolvedMainFieldsRef.current,
+              ...data.targetMainFields,
+            };
+          }
           return {
-            resolvedRefs: request.externalRefs,
-            warnings: [],
+            resolvedRefs: data.resolvedRefs,
+            warnings: data.warnings ?? [],
           };
         },
       },
@@ -245,6 +272,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
           data: params.data,
           resolvedRefs: params.resolvedRefs,
           currentSlotValue: params.currentSlotValue,
+          targetMainFields: resolvedMainFieldsRef.current,
         });
       },
       onInjectPaste(payload: PreparedPastePayload) {
@@ -342,9 +370,19 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     }));
   }, [state.modal, state.selectedTargetSlot, readCurrentSlotValues, schemaData]);
 
+  const currentLocale = readCurrentLocale();
+
   const isSelectedClipCrossOrigin = selectedClip
     ? !isSameOrigin(selectedClip.sourceOrigin, resolvedOrigin)
     : false;
+
+  const isSelectedClipCrossLocale = Boolean(
+    selectedClip &&
+      !isSelectedClipCrossOrigin &&
+      selectedClip.sourceLocale &&
+      currentLocale &&
+      selectedClip.sourceLocale !== currentLocale,
+  );
 
   const copySlotItem = React.useCallback(
     async (params: { slotName: string; slotKind: SlotKind; index?: number }): Promise<CopyActionResult> => {
@@ -474,6 +512,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     selectedSlotCompatibility,
     targetSlotItems,
     isSelectedClipCrossOrigin,
+    isSelectedClipCrossLocale,
+    currentLocale,
     currentOrigin: resolvedOrigin,
     openCopyModal: () => controller.openCopyModal(),
     openPasteModal: (clipId?: string) => controller.openPasteModal(clipId),
