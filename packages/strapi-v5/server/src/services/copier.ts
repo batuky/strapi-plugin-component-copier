@@ -1,20 +1,19 @@
 import {
-  buildSlotPopulate,
+  copySlotItem,
   DEFAULT_MAX_DEPTH,
   DEFAULT_MAX_HISTORY_ITEMS,
-  isPlainObject,
-  sanitizeComponentSnapshot,
-  type ClipboardItemV1,
-  type CopierWarning,
+  type CopyPort,
   type DocumentStatus,
-  type SlotKind,
+  type SlotCopyResult,
 } from '@strapi-plugin-component-copier/core';
 import type { ComponentCopierPluginConfig } from '../config';
 import {
   normalizeRegistryFromStrapi,
+  type CopyEndpointBody,
   type StrapiPermissionChecker,
   type StrapiV5Runtime,
 } from '../types';
+import { createV5MainFieldLookup } from './main-field';
 import {
   resolveExternalReferences,
   type ResolveExternalReferencesParams,
@@ -23,27 +22,63 @@ import {
 
 export type { ResolveExternalReferencesParams, ResolveExternalReferencesResult };
 
-export interface CopyFromDocumentParams {
-  modelUid: string;
-  documentId?: string;
-  slotName: string;
-  slotKind: SlotKind;
-  index?: number;
-  componentUid?: string;
-  locale?: string | null;
-  status?: DocumentStatus;
-  sourceOrigin: string;
+export interface CopyFromDocumentParams extends CopyEndpointBody {
+  /** The editor's Content Manager permission checker for `modelUid`, already past model-level read RBAC. */
   permissionChecker: StrapiPermissionChecker;
 }
 
 export type CopyFromDocumentResult =
-  | {
-      ok: true;
-      item: ClipboardItemV1;
-      warnings: CopierWarning[];
-      maxHistoryItems: number;
-    }
-  | { ok: false; status: 400 | 403 | 404; message: string };
+  | (Extract<SlotCopyResult, { ok: true }> & { maxHistoryItems: number })
+  | Extract<SlotCopyResult, { ok: false }>;
+
+interface V5CopyPortOptions {
+  modelUid: string;
+  documentId?: string;
+  locale?: string | null;
+  status?: DocumentStatus;
+  permissionChecker: StrapiPermissionChecker;
+}
+
+/**
+ * The Strapi v5 copy port: Document Service reads under the editor's Content Manager
+ * permissions, scoped to the requested locale (localized models only) and draft/published
+ * status (draft-and-publish models only, defaulting to draft).
+ */
+export function createV5CopyPort(
+  strapi: StrapiV5Runtime,
+  { modelUid, documentId, locale, status, permissionChecker }: V5CopyPortOptions,
+): CopyPort {
+  const registry = normalizeRegistryFromStrapi(strapi);
+  const model = registry.contentTypes[modelUid];
+  const isLocalized = model?.pluginOptions?.i18n?.localized === true;
+  const sourceStatus: DocumentStatus | undefined =
+    model && model.options?.draftAndPublish !== false ? (status ?? 'draft') : undefined;
+
+  // Obtain the permission query BEFORE attaching server-built populate, so the query
+  // sanitizer never sees (or rewrites) the populate tree.
+  let permissionQuery: Promise<Record<string, unknown>> | undefined;
+  const readPermissionQuery = () =>
+    (permissionQuery ??= permissionChecker.sanitizedQuery.read({
+      ...(isLocalized && typeof locale === 'string' && locale.length > 0 ? { locale } : {}),
+      ...(sourceStatus !== undefined ? { status: sourceStatus } : {}),
+    }));
+
+  return {
+    strapiMajor: 5,
+    registry,
+    async fetchSourceEntry(populate) {
+      const query: Record<string, unknown> = { ...(await readPermissionQuery()), populate };
+      const docs = strapi.documents(modelUid);
+      return typeof documentId === 'string' && documentId.length > 0
+        ? docs.findOne({ ...query, documentId })
+        : docs.findFirst(query);
+    },
+    canReadEntry: (entry) => !permissionChecker.cannot.read(entry),
+    sanitizeOutput: (entry) => permissionChecker.sanitizeOutput(entry),
+    mainFieldFor: createV5MainFieldLookup(strapi),
+    ...(sourceStatus !== undefined ? { sourceStatus } : {}),
+  };
+}
 
 const copierService = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
   getConfig(): ComponentCopierPluginConfig {
@@ -66,233 +101,17 @@ const copierService = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
   },
 
   async copyFromDocument(params: CopyFromDocumentParams): Promise<CopyFromDocumentResult> {
-    const {
-      modelUid,
-      documentId,
-      slotName,
-      slotKind,
-      index,
-      componentUid: componentUidHint,
-      locale,
-      status,
-      sourceOrigin,
+    const { permissionChecker, documentId, status, ...request } = params;
+    const { maxDepth, maxHistoryItems } = this.getConfig();
+    const port = createV5CopyPort(strapi, {
+      modelUid: request.modelUid,
+      ...(documentId !== undefined ? { documentId } : {}),
+      ...(request.locale !== undefined ? { locale: request.locale } : {}),
+      ...(status !== undefined ? { status } : {}),
       permissionChecker,
-    } = params;
-
-    const registry = normalizeRegistryFromStrapi(strapi);
-    const modelSchema = registry.contentTypes[modelUid];
-    if (!modelSchema) {
-      return {
-        ok: false,
-        status: 404,
-        message: `Content type "${modelUid}" was not found.`,
-      };
-    }
-
-    const slotAttr = modelSchema.attributes[slotName];
-    if (!slotAttr || (slotAttr.type !== 'component' && slotAttr.type !== 'dynamiczone')) {
-      return {
-        ok: false,
-        status: 404,
-        message: `Component Slot "${slotName}" does not exist on "${modelUid}".`,
-      };
-    }
-
-    const expectedKind: SlotKind =
-      slotAttr.type === 'dynamiczone'
-        ? 'dynamiczone'
-        : slotAttr.repeatable
-          ? 'repeatable'
-          : 'single';
-    if (expectedKind !== slotKind) {
-      return {
-        ok: false,
-        status: 400,
-        message: `Component Slot "${slotName}" has kind "${expectedKind}", not "${slotKind}".`,
-      };
-    }
-
-    if (
-      slotKind !== 'single' &&
-      (typeof index !== 'number' || !Number.isInteger(index) || index < 0)
-    ) {
-      return {
-        ok: false,
-        status: 400,
-        message: `A non-negative integer "index" is required for ${slotKind} slot "${slotName}".`,
-      };
-    }
-
-    const pluginConfig = this.getConfig();
-    const validHint =
-      slotKind === 'dynamiczone' &&
-      slotAttr.type === 'dynamiczone' &&
-      typeof componentUidHint === 'string' &&
-      slotAttr.components.includes(componentUidHint)
-        ? componentUidHint
-        : undefined;
-
-    const { populate } = buildSlotPopulate({
-      registry,
-      modelUid,
-      slotName,
-      maxDepth: pluginConfig.maxDepth,
-      strapiMajor: 5,
-      ...(validHint ? { targetComponentUids: [validHint] } : {}),
     });
-
-    const isLocalizedModel = modelSchema.pluginOptions?.i18n?.localized === true;
-    const hasDraftAndPublish = modelSchema.options?.draftAndPublish !== false;
-    const effectiveStatus: DocumentStatus | undefined = hasDraftAndPublish
-      ? (status ?? 'draft')
-      : undefined;
-
-    // Run permission query sanitization BEFORE attaching server-built populate
-    const permissionQuery = await permissionChecker.sanitizedQuery.read({
-      ...(isLocalizedModel && typeof locale === 'string' && locale.length > 0 ? { locale } : {}),
-      ...(effectiveStatus !== undefined ? { status: effectiveStatus } : {}),
-    });
-
-    const docsApi = strapi.documents(modelUid);
-    const fetchDocument = async (slotPopulate: Record<string, unknown>) => {
-      const query: Record<string, unknown> = {
-        ...permissionQuery,
-        populate: slotPopulate,
-      };
-      return typeof documentId === 'string' && documentId.length > 0
-        ? docsApi.findOne({ ...query, documentId })
-        : docsApi.findFirst(query);
-    };
-
-    let rawDoc = await fetchDocument(populate);
-
-    if (!rawDoc) {
-      return {
-        ok: false,
-        status: 404,
-        message: `Source Entry was not found for "${modelUid}".`,
-      };
-    }
-
-    // If the client's DZ componentUid hint was stale (e.g. unsaved form reorder), re-fetch the persisted UID
-    if (validHint && slotKind === 'dynamiczone' && index !== undefined) {
-      const rawList = rawDoc[slotName];
-      const rawEntry = Array.isArray(rawList) ? rawList[index] : undefined;
-      const persistedUid =
-        isPlainObject(rawEntry) && typeof rawEntry['__component'] === 'string'
-          ? rawEntry['__component']
-          : undefined;
-      if (persistedUid && persistedUid !== validHint) {
-        const { populate: exactPopulate } = buildSlotPopulate({
-          registry,
-          modelUid,
-          slotName,
-          maxDepth: pluginConfig.maxDepth,
-          strapiMajor: 5,
-          targetComponentUids: [persistedUid],
-        });
-        rawDoc = await fetchDocument(exactPopulate);
-        if (!rawDoc) {
-          return {
-            ok: false,
-            status: 404,
-            message: `Source Entry was not found for "${modelUid}".`,
-          };
-        }
-      }
-    }
-
-    if (permissionChecker.cannot.read(rawDoc)) {
-      return {
-        ok: false,
-        status: 403,
-        message: 'You do not have permission to read this Source Entry.',
-      };
-    }
-
-    const safeDoc = await permissionChecker.sanitizeOutput(rawDoc);
-    const rawSlotData = rawDoc[slotName];
-    const slotData = safeDoc[slotName];
-
-    if (rawSlotData !== null && rawSlotData !== undefined && slotData === undefined) {
-      return {
-        ok: false,
-        status: 403,
-        message: `You do not have permission to read Component Slot "${slotName}".`,
-      };
-    }
-
-    let rawComponent: Record<string, unknown> | null = null;
-    let componentUid: string | null = null;
-
-    if (slotKind === 'single') {
-      if (!isPlainObject(slotData)) {
-        return {
-          ok: false,
-          status: 404,
-          message: `Single Component slot "${slotName}" is empty on Source Entry.`,
-        };
-      }
-      rawComponent = slotData;
-      componentUid = slotAttr.type === 'component' ? slotAttr.component : null;
-    } else {
-      if (!Array.isArray(slotData) || index === undefined || index >= slotData.length) {
-        return {
-          ok: false,
-          status: 404,
-          message: `Component item at index ${String(index)} was not found in slot "${slotName}".`,
-        };
-      }
-      const entry = slotData[index];
-      if (!isPlainObject(entry)) {
-        return {
-          ok: false,
-          status: 404,
-          message: `Component item at index ${index} in slot "${slotName}" is invalid.`,
-        };
-      }
-      rawComponent = entry;
-      if (slotKind === 'dynamiczone') {
-        componentUid = typeof entry['__component'] === 'string' ? entry['__component'] : null;
-      } else {
-        componentUid = slotAttr.type === 'component' ? slotAttr.component : null;
-      }
-    }
-
-    if (!componentUid) {
-      return {
-        ok: false,
-        status: 404,
-        message: `Could not determine component UID for slot "${slotName}".`,
-      };
-    }
-
-    const effectiveLocale = isLocalizedModel
-      ? typeof safeDoc['locale'] === 'string'
-        ? safeDoc['locale']
-        : (locale ?? null)
-      : null;
-
-    const { item, warnings } = sanitizeComponentSnapshot({
-      registry,
-      componentUid,
-      rawComponent,
-      strapiMajor: 5,
-      sourceOrigin,
-      sourceModelUid: modelUid,
-      sourceSlot: slotName,
-      sourceSlotKind: slotKind,
-      sourceLocale: effectiveLocale,
-      ...(effectiveStatus !== undefined ? { sourceStatus: effectiveStatus } : {}),
-      maxDepth: pluginConfig.maxDepth,
-    });
-
-    return {
-      ok: true,
-      item,
-      warnings,
-      maxHistoryItems: pluginConfig.maxHistoryItems,
-    };
+    const result = await copySlotItem(request, { maxDepth }, port);
+    return result.ok ? { ...result, maxHistoryItems } : result;
   },
 
   async resolveExternalReferences(

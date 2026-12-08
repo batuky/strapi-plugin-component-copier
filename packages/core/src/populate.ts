@@ -15,6 +15,12 @@ export interface BuildSlotPopulateOptions {
   maxDepth?: number;
   strapiMajor?: StrapiMajor;
   targetComponentUids?: string[];
+  /** Optional resolver returning the Main Field name for a relation attribute within a component. */
+  resolveRelationMainField?: (
+    componentUid: string,
+    attrName: string,
+    targetUid: string,
+  ) => string | undefined;
 }
 
 export interface BuildSlotPopulateResult {
@@ -26,6 +32,7 @@ function buildRelationFields(
   registry: SchemaRegistry,
   targetUid: string | undefined,
   strapiMajor: StrapiMajor | undefined,
+  configuredMainField?: string,
 ): string[] {
   const fields: string[] = ['id'];
   const includeDocumentId = strapiMajor !== 4;
@@ -35,11 +42,14 @@ function buildRelationFields(
 
   const targetSchema = targetUid ? registry.contentTypes[targetUid] : undefined;
   if (!targetSchema) {
+    if (configuredMainField && !fields.includes(configuredMainField)) {
+      fields.push(configuredMainField);
+    }
     fields.push('publishedAt', 'locale');
     return fields;
   }
 
-  const mainField = resolveMainField(targetSchema);
+  const mainField = configuredMainField ?? resolveMainField(targetSchema);
   if (mainField && !fields.includes(mainField)) {
     fields.push(mainField);
   }
@@ -64,6 +74,11 @@ function buildComponentPopulate(
   ancestors: ReadonlySet<string>,
   pathPrefix: string,
   warnings: CopierWarning[],
+  resolveRelationMainField?: (
+    componentUid: string,
+    attrName: string,
+    targetUid: string,
+  ) => string | undefined,
 ): Record<string, unknown> | true {
   const schema: ComponentSchema | undefined = registry.components[componentUid];
   if (!schema) {
@@ -88,8 +103,11 @@ function buildComponentPopulate(
     }
 
     if (attr.type === 'relation') {
+      const configuredMainField = attr.target
+        ? resolveRelationMainField?.(componentUid, attrName, attr.target)
+        : undefined;
       nestedPopulate[attrName] = {
-        fields: buildRelationFields(registry, attr.target, strapiMajor),
+        fields: buildRelationFields(registry, attr.target, strapiMajor, configuredMainField),
       };
       continue;
     }
@@ -126,6 +144,7 @@ function buildComponentPopulate(
         nextAncestors,
         attrPath,
         warnings,
+        resolveRelationMainField,
       );
       nestedPopulate[attrName] = child;
     }
@@ -146,6 +165,7 @@ export function buildSlotPopulate(options: BuildSlotPopulateOptions): BuildSlotP
     maxDepth = DEFAULT_MAX_DEPTH,
     strapiMajor,
     targetComponentUids,
+    resolveRelationMainField,
   } = options;
 
   const modelSchema = registry.contentTypes[modelUid];
@@ -172,6 +192,7 @@ export function buildSlotPopulate(options: BuildSlotPopulateOptions): BuildSlotP
       new Set<string>(),
       slotName,
       warnings,
+      resolveRelationMainField,
     );
     return {
       populate: {
@@ -201,6 +222,7 @@ export function buildSlotPopulate(options: BuildSlotPopulateOptions): BuildSlotP
       new Set<string>(),
       `${slotName}.${uid}`,
       warnings,
+      resolveRelationMainField,
     );
   }
 

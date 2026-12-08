@@ -25,7 +25,9 @@ export interface OriginGuardResult {
 }
 
 export interface RelationResolutionBatch {
+  batchKey: string;
   targetUid: string;
+  mainFieldName?: string;
   isLocalizedTarget: boolean;
   requiresLocaleResolution: boolean;
   sourceLocale: string | null;
@@ -33,6 +35,10 @@ export interface RelationResolutionBatch {
   targetStatus?: DocumentStatus;
   ids: number[];
   documentIds: string[];
+}
+
+export function relationBatchKey(targetUid: string, mainFieldName?: string): string {
+  return mainFieldName ? `${targetUid}::${mainFieldName}` : targetUid;
 }
 
 export interface ResolutionPlan {
@@ -47,10 +53,29 @@ export interface PlanExternalReferenceResolutionOptions {
   targetStatus?: DocumentStatus;
 }
 
+/**
+ * Lookup keys (Relation Target id as a string, or documentId) of targets the editor can read in
+ * the source locale that have no localization in the target locale. The one shape for missing
+ * localizations, per Relation Target content type.
+ */
+export type MissingLocalizationKeys = readonly string[];
+
+/**
+ * The single cross-locale rule: Locale Resolution applies only when the Relation Target's
+ * content type is localized in the current schema and both locales are present and differ.
+ */
+export function appliesLocaleResolution(
+  localizedTarget: boolean,
+  sourceLocale: string | null,
+  targetLocale: string | null,
+): boolean {
+  return localizedTarget && sourceLocale !== null && targetLocale !== null && sourceLocale !== targetLocale;
+}
+
 export interface ResolvedReferenceLookup {
   mediaById: Record<number, MediaAssetMetadata>;
   relationsByTarget: Record<string, Record<string, RelationTargetRefItem>>;
-  missingLocalizationKeys?: Record<string, ReadonlyArray<string> | ReadonlySet<string>>;
+  missingLocalizationKeys?: Record<string, MissingLocalizationKeys>;
 }
 
 export interface ReconcileResolvedReferencesOptions {
@@ -157,16 +182,15 @@ export function planExternalReferenceResolution(
   const batchMap = new Map<
     string,
     {
+      batchKey: string;
       targetUid: string;
+      mainFieldName?: string;
       isLocalizedTarget: boolean;
       requiresLocaleResolution: boolean;
       ids: Set<number>;
       documentIds: Set<string>;
     }
   >();
-
-  const isCrossLocale =
-    sourceLocale !== null && targetLocale !== null && sourceLocale !== targetLocale;
 
   for (const ref of externalRefs) {
     if (ref.kind === 'media') {
@@ -176,19 +200,26 @@ export function planExternalReferenceResolution(
       continue;
     }
 
-    let batch = batchMap.get(ref.targetUid);
+    const batchKey = relationBatchKey(ref.targetUid, ref.mainFieldName);
+    let batch = batchMap.get(batchKey);
     if (!batch) {
       batch = {
+        batchKey,
         targetUid: ref.targetUid,
+        ...(ref.mainFieldName ? { mainFieldName: ref.mainFieldName } : {}),
         isLocalizedTarget: ref.isLocalizedTarget,
-        requiresLocaleResolution: ref.isLocalizedTarget && isCrossLocale,
+        requiresLocaleResolution: appliesLocaleResolution(
+          ref.isLocalizedTarget,
+          sourceLocale,
+          targetLocale,
+        ),
         ids: new Set<number>(),
         documentIds: new Set<string>(),
       };
-      batchMap.set(ref.targetUid, batch);
+      batchMap.set(batchKey, batch);
     } else if (ref.isLocalizedTarget) {
       batch.isLocalizedTarget = true;
-      batch.requiresLocaleResolution = isCrossLocale;
+      batch.requiresLocaleResolution = appliesLocaleResolution(true, sourceLocale, targetLocale);
     }
 
     for (const item of ref.items) {
@@ -204,7 +235,9 @@ export function planExternalReferenceResolution(
   const relationBatches: RelationResolutionBatch[] = [];
   for (const batch of batchMap.values()) {
     relationBatches.push({
+      batchKey: batch.batchKey,
       targetUid: batch.targetUid,
+      ...(batch.mainFieldName ? { mainFieldName: batch.mainFieldName } : {}),
       isLocalizedTarget: batch.isLocalizedTarget,
       requiresLocaleResolution: batch.requiresLocaleResolution,
       sourceLocale,
@@ -233,21 +266,12 @@ function getLookupKeys(item: RelationTargetRefItem): string[] {
 }
 
 function hasMissingLocalizationKey(
-  missingMap: Record<string, ReadonlyArray<string> | ReadonlySet<string>> | undefined,
+  missingMap: Record<string, MissingLocalizationKeys> | undefined,
   targetUid: string,
   keys: string[],
 ): boolean {
   const entry = missingMap?.[targetUid];
-  if (!entry) {
-    return false;
-  }
-  if (entry instanceof Set) {
-    return keys.some((k) => entry.has(k));
-  }
-  if (Array.isArray(entry)) {
-    return keys.some((k) => entry.includes(k));
-  }
-  return false;
+  return entry !== undefined && keys.some((k) => entry.includes(k));
 }
 
 export function reconcileResolvedReferences(
@@ -260,9 +284,6 @@ export function reconcileResolvedReferences(
   let droppedMediaCount = 0;
   let droppedRelationCount = 0;
   let missingLocalizationCount = 0;
-
-  const isCrossLocale =
-    sourceLocale !== null && targetLocale !== null && sourceLocale !== targetLocale;
 
   for (const ref of externalRefs) {
     if (ref.kind === 'media') {
@@ -303,7 +324,9 @@ export function reconcileResolvedReferences(
     }
 
     // ref.kind === 'relation'
-    const targetMap = resolution.relationsByTarget[ref.targetUid] ?? {};
+    const batchKey = relationBatchKey(ref.targetUid, ref.mainFieldName);
+    const targetMap =
+      resolution.relationsByTarget[batchKey] ?? resolution.relationsByTarget[ref.targetUid] ?? {};
     const keptItems: RelationTargetRefItem[] = [];
     let missingLocaleInField = 0;
     let missingDeletedInField = 0;
@@ -321,9 +344,9 @@ export function reconcileResolvedReferences(
       if (resolved) {
         keptItems.push(deepClone(resolved));
       } else if (
-        ref.isLocalizedTarget &&
-        isCrossLocale &&
-        hasMissingLocalizationKey(resolution.missingLocalizationKeys, ref.targetUid, keys)
+        appliesLocaleResolution(ref.isLocalizedTarget, sourceLocale, targetLocale) &&
+        (hasMissingLocalizationKey(resolution.missingLocalizationKeys, batchKey, keys) ||
+          hasMissingLocalizationKey(resolution.missingLocalizationKeys, ref.targetUid, keys))
       ) {
         missingLocaleInField += 1;
         missingLocalizationCount += 1;
@@ -360,6 +383,7 @@ export function reconcileResolvedReferences(
         targetUid: ref.targetUid,
         relationType: ref.relationType,
         isLocalizedTarget: ref.isLocalizedTarget,
+        ...(ref.mainFieldName ? { mainFieldName: ref.mainFieldName } : {}),
         items: keptItems,
       });
     }

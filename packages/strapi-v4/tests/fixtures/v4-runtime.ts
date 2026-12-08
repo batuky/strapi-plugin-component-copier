@@ -26,6 +26,10 @@ export interface FakeStrapiV4RuntimeOptions {
   entries?: Record<string, Record<string | number, Record<string, unknown>>>;
   permissions?: FakePermissionCheckerRules;
   pluginConfig?: { maxDepth?: number; maxHistoryItems?: number };
+  /** Content type UIDs registered as single types (all others are collection types). */
+  singleTypes?: string[];
+  /** Content Manager component configurations returned by `components.findConfiguration`. */
+  componentConfigurations?: Record<string, Record<string, unknown>>;
 }
 
 export function createV4SchemaFixtures(): SchemaRegistry {
@@ -219,7 +223,7 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
   for (const [uid, ct] of Object.entries(schema.contentTypes)) {
     contentTypes[uid] = {
       uid: ct.uid,
-      kind: 'collectionType',
+      kind: options.singleTypes?.includes(uid) ? 'singleType' : 'collectionType',
       mainField: ct.mainField,
       attributes: ct.attributes,
       options: ct.options,
@@ -313,28 +317,9 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
         if (!raw) {
           return null;
         }
-        const clone = structuredClone(raw);
-        // Simulate real Strapi @strapi/database morphToMany behavior:
-        // when populate[slot].on is specified, only items whose __component is a key in `on` are returned.
-        const populate = params['populate'];
-        if (populate && typeof populate === 'object') {
-          for (const [slotName, slotPop] of Object.entries(populate as Record<string, unknown>)) {
-            if (
-              slotPop &&
-              typeof slotPop === 'object' &&
-              'on' in slotPop &&
-              slotPop.on &&
-              typeof slotPop.on === 'object' &&
-              Array.isArray(clone[slotName])
-            ) {
-              const allowed = new Set(Object.keys(slotPop.on as Record<string, unknown>));
-              clone[slotName] = (clone[slotName] as Array<Record<string, unknown>>).filter(
-                (item) => typeof item?.['__component'] === 'string' && allowed.has(item['__component']),
-              );
-            }
-          }
-        }
-        return clone;
+        // ORM populate semantics (e.g. Dynamic Zone filtering by `on`) are modelled once, by
+        // core's fake copy port; this fake only records the call shape.
+        return structuredClone(raw);
       },
       async findMany(uid: string, params: Record<string, unknown> = {}) {
         findManyCalls.push({ uid, params });
@@ -384,6 +369,14 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
           service(serviceName: string) {
             if (serviceName === 'permission-checker') {
               return permissionCheckerService;
+            }
+            if (serviceName === 'components') {
+              return {
+                async findConfiguration(component: { uid: string }) {
+                  const cfg = options.componentConfigurations?.[component.uid];
+                  return cfg ? structuredClone(cfg) : { uid: component.uid, metadatas: {} };
+                },
+              };
             }
             throw new Error(`Unknown content-manager service: ${serviceName}`);
           },

@@ -1,4 +1,5 @@
 import {
+  httpStatusForFailure,
   isPlainObject,
   validateExternalRef,
   type ExternalRef,
@@ -8,6 +9,7 @@ import type {
   ResolveReferencesRequestBody,
   StrapiV4Instance,
   StrapiV4KoaContext,
+  StrapiV4PermissionCheckerService,
 } from '../types';
 
 export function parseResolveRequestBody(
@@ -18,12 +20,19 @@ export function parseResolveRequestBody(
   }
 
   const targetModelUid = raw['targetModelUid'];
+  const componentUid = raw['componentUid'];
   const sourceLocale = raw['sourceLocale'];
   const targetLocale = raw['targetLocale'];
   const externalRefs = raw['externalRefs'];
 
   if (typeof targetModelUid !== 'string' || targetModelUid.trim().length === 0) {
     return { ok: false, message: 'Field "targetModelUid" must be a non-empty string.' };
+  }
+  if (
+    componentUid !== undefined &&
+    (typeof componentUid !== 'string' || componentUid.trim().length === 0)
+  ) {
+    return { ok: false, message: 'Field "componentUid" must be a non-empty string when provided.' };
   }
   if (sourceLocale !== undefined && sourceLocale !== null && typeof sourceLocale !== 'string') {
     return {
@@ -54,6 +63,7 @@ export function parseResolveRequestBody(
     ok: true,
     data: {
       targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
       sourceLocale: sourceLocale ?? null,
       targetLocale: targetLocale ?? null,
       externalRefs: externalRefs as ExternalRef[],
@@ -69,22 +79,35 @@ export function createResolveControllerAction(strapi: StrapiV4Instance) {
       return;
     }
 
+    const userAbility = ctx.state?.userAbility;
+    if (!userAbility) {
+      ctx.forbidden('Admin authentication and permissions are required.');
+      return;
+    }
+
+    // Target-model read RBAC stays in the controller, before any query.
+    const { targetModelUid } = parsed.data;
+    const targetModelChecker = strapi
+      .plugin('content-manager')
+      .service<StrapiV4PermissionCheckerService>('permission-checker')
+      .create({ userAbility, model: targetModelUid });
+    if (targetModelChecker.cannot.read()) {
+      ctx.forbidden(`You do not have permission to read "${targetModelUid}".`);
+      return;
+    }
+
     const copierService = strapi.plugin('component-copier').service<CopierService>('copier');
-    const result = await copierService.resolveReferences({
-      ...parsed.data,
-      userAbility: ctx.state?.userAbility,
-    });
+    const result = await copierService.resolveReferences({ ...parsed.data, userAbility });
 
     if (!result.ok) {
-      if (result.status === 403) {
+      const status = httpStatusForFailure(result.reason);
+      if (status === 403) {
         ctx.forbidden(result.message);
-        return;
-      }
-      if (result.status === 404) {
+      } else if (status === 404) {
         ctx.notFound(result.message);
-        return;
+      } else {
+        ctx.badRequest(result.message);
       }
-      ctx.badRequest(result.message);
       return;
     }
 

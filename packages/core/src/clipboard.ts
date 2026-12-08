@@ -104,6 +104,9 @@ export function validateExternalRef(raw: unknown, index = 0): string | null {
     if (typeof ref.isLocalizedTarget !== 'boolean') {
       return `externalRefs[${index}].isLocalizedTarget must be a boolean.`;
     }
+    if (ref.mainFieldName !== undefined && !isNonEmptyString(ref.mainFieldName)) {
+      return `externalRefs[${index}].mainFieldName must be a non-empty string when provided.`;
+    }
     if (!Array.isArray(ref.items)) {
       return `externalRefs[${index}].items must be an array.`;
     }

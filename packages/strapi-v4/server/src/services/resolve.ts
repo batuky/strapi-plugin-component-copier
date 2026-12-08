@@ -1,14 +1,15 @@
 import {
   isPlainObject,
-  planExternalReferenceResolution,
-  reconcileResolvedReferences,
   resolveMainField,
+  resolveReferences,
   toMediaAssetMetadata as toBaseMediaAssetMetadata,
-  type CopierWarning,
-  type ExternalRef,
   type MediaAssetMetadata,
+  type ReferenceResolutionResult,
   type RelationTargetRefItem,
+  type ResolvePort,
 } from '@strapi-plugin-component-copier/core';
+import { buildSchemaRegistryFromStrapi } from '../schema';
+import { createV4MainFieldLookup } from './main-field';
 import type {
   ResolveReferencesRequestBody,
   StrapiV4Instance,
@@ -16,17 +17,7 @@ import type {
   StrapiV4PermissionCheckerService,
 } from '../types';
 
-export type ResolveServiceResult =
-  | {
-      ok: true;
-      resolvedRefs: ExternalRef[];
-      warnings: CopierWarning[];
-    }
-  | {
-      ok: false;
-      status: 400 | 403 | 404;
-      message: string;
-    };
+export type ResolveServiceResult = ReferenceResolutionResult;
 
 export interface ResolveServiceParams extends ResolveReferencesRequestBody {
   userAbility: unknown;
@@ -144,6 +135,8 @@ function toRelationTargetRefItem(
   const mainValue = mainFieldName ? raw[mainFieldName] : undefined;
   if (typeof mainValue === 'string' && mainValue.length > 0) {
     item.mainField = mainValue;
+  } else if (typeof mainValue === 'number' && Number.isFinite(mainValue)) {
+    item.mainField = String(mainValue);
   }
 
   if (hasDraftAndPublish) {
@@ -167,197 +160,139 @@ function normalizeFindManyResult(raw: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
+export interface V4ResolvePortOptions {
+  userAbility: unknown;
+}
+
+/**
+ * The v4 resolve port: Media Asset lookup under Media Library RBAC, and Relation Target lookup by
+ * id under the Content Manager permission query, row-level RBAC and output sanitization, with the
+ * target-locale counterpart found through `localizations`.
+ */
+export function createV4ResolvePort(
+  strapi: StrapiV4Instance,
+  { userAbility }: V4ResolvePortOptions,
+): ResolvePort {
+  const permissionCheckerService = strapi
+    .plugin('content-manager')
+    .service<StrapiV4PermissionCheckerService>('permission-checker');
+
+  return {
+    registry: buildSchemaRegistryFromStrapi(strapi),
+    mainFieldFor: createV4MainFieldLookup(strapi),
+
+    async findMediaAssets(ids) {
+      if (!canReadMediaAssets(permissionCheckerService, userAbility)) {
+        return [];
+      }
+      const rawFiles = await strapi.entityService.findMany(UPLOAD_FILE_UID, {
+        filters: { id: { $in: ids } },
+        fields: [...V4_MEDIA_RESOLVE_FIELDS],
+      });
+      const assets: MediaAssetMetadata[] = [];
+      for (const file of normalizeFindManyResult(rawFiles)) {
+        const meta = toV4MediaAssetMetadata(file);
+        if (meta) {
+          assets.push(meta);
+        }
+      }
+      return assets;
+    },
+
+    async findRelationTargets({ targetUid, mainFieldName: requestedMainField, ids, localized, targetLocale }) {
+      const found: Record<string, RelationTargetRefItem> = {};
+      const missingLocalization: string[] = [];
+      const modelDef = strapi.contentTypes[targetUid];
+      if (!modelDef || ids.length === 0) {
+        return { found, missingLocalization };
+      }
+
+      const checker = permissionCheckerService.create({ userAbility, model: targetUid });
+      if (checker.cannot.read()) {
+        return { found, missingLocalization };
+      }
+
+      const hasDraftAndPublish = modelDef.options?.draftAndPublish !== false;
+      const mainFieldName = requestedMainField ?? resolveMainField(modelDef);
+      const fields = buildMinimalRelationFields(modelDef, mainFieldName, localized);
+      const toItem = async (row: Record<string, unknown>) =>
+        toRelationTargetRefItem(
+          await checker.sanitizeOutput(row),
+          mainFieldName,
+          hasDraftAndPublish,
+          localized,
+        );
+
+      // Only filters go through sanitizedQuery.read: the v4 query sanitizer corrupts
+      // server-built fields and populate.
+      const filters = { filters: { id: { $in: ids } } };
+      const permissionQuery = checker.sanitizedQuery?.read
+        ? await checker.sanitizedQuery.read(filters)
+        : filters;
+
+      const rawRows = await strapi.entityService.findMany(targetUid, {
+        ...permissionQuery,
+        fields,
+        ...(localized ? { locale: 'all' } : {}),
+        ...(targetLocale ? { populate: { localizations: { fields } } } : {}),
+      });
+
+      for (const row of normalizeFindManyResult(rawRows)) {
+        if (checker.cannot.read(row)) {
+          continue;
+        }
+        const sourceId = typeof row['id'] === 'number' ? row['id'] : Number(row['id']);
+        if (!Number.isFinite(sourceId)) {
+          continue;
+        }
+        const key = String(sourceId);
+
+        if (targetLocale && row['locale'] !== targetLocale) {
+          const localizations = Array.isArray(row['localizations'])
+            ? row['localizations'].filter(isPlainObject)
+            : [];
+          const counterpart = localizations.find((loc) => loc['locale'] === targetLocale);
+          const item =
+            counterpart && checker.can.read(counterpart) ? await toItem(counterpart) : null;
+          if (item) {
+            found[key] = item;
+          } else {
+            missingLocalization.push(key);
+          }
+          continue;
+        }
+
+        const item = await toItem(row);
+        if (item) {
+          found[key] = item;
+        }
+      }
+
+      return { found, missingLocalization };
+    },
+  };
+}
+
 export async function resolveExternalReferences(
   strapi: StrapiV4Instance,
   params: ResolveServiceParams,
 ): Promise<ResolveServiceResult> {
   const {
     targetModelUid,
+    componentUid,
     sourceLocale = null,
     targetLocale = null,
     externalRefs,
     userAbility,
   } = params;
-
-  if (!userAbility) {
-    return {
-      ok: false,
-      status: 403,
-      message: 'Admin authentication and permissions are required.',
-    };
-  }
-
-  const targetModelDef = strapi.contentTypes[targetModelUid];
-  if (!targetModelDef) {
-    return {
-      ok: false,
-      status: 404,
-      message: `Content type "${targetModelUid}" was not found.`,
-    };
-  }
-
-  const permissionCheckerService = strapi
-    .plugin('content-manager')
-    .service<StrapiV4PermissionCheckerService>('permission-checker');
-
-  const targetModelChecker = permissionCheckerService.create({
-    userAbility,
-    model: targetModelUid,
-  });
-
-  if (targetModelChecker.cannot.read()) {
-    return {
-      ok: false,
-      status: 403,
-      message: `You do not have permission to read "${targetModelUid}".`,
-    };
-  }
-
-  if (externalRefs.length === 0) {
-    return {
-      ok: true,
-      resolvedRefs: [],
-      warnings: [],
-    };
-  }
-
-  const plan = planExternalReferenceResolution({
-    externalRefs,
-    sourceLocale,
-    targetLocale,
-  });
-
-  const mediaById: Record<number, MediaAssetMetadata> = {};
-  const relationsByTarget: Record<string, Record<string, RelationTargetRefItem>> = {};
-  const missingLocalizationKeys: Record<string, Set<string>> = {};
-
-  // 1. Batched minimal-field Media Asset lookup
-  if (plan.mediaIds.length > 0 && canReadMediaAssets(permissionCheckerService, userAbility)) {
-    const rawFiles = await strapi.entityService.findMany(UPLOAD_FILE_UID, {
-      filters: { id: { $in: plan.mediaIds } },
-      fields: [...V4_MEDIA_RESOLVE_FIELDS],
-    });
-    for (const file of normalizeFindManyResult(rawFiles)) {
-      const meta = toV4MediaAssetMetadata(file);
-      if (meta) {
-        mediaById[meta.id] = meta;
-      }
-    }
-  }
-
-  // 2. Batched minimal-field Relation Target lookups (1 query per unique targetUid)
-  for (const batch of plan.relationBatches) {
-    if (batch.ids.length === 0) {
-      continue;
-    }
-
-    const relModelDef = strapi.contentTypes[batch.targetUid];
-    if (!relModelDef) {
-      continue;
-    }
-
-    const relChecker = permissionCheckerService.create({
-      userAbility,
-      model: batch.targetUid,
-    });
-    if (relChecker.cannot.read()) {
-      continue;
-    }
-
-    const isLocalized = relModelDef.pluginOptions?.i18n?.localized === true;
-    const hasDraftAndPublish = relModelDef.options?.draftAndPublish !== false;
-    const mainFieldName = resolveMainField(relModelDef);
-    const fields = buildMinimalRelationFields(relModelDef, mainFieldName, isLocalized);
-    const needsLocaleLookup =
-      isLocalized && Boolean(targetLocale) && (batch.requiresLocaleResolution || sourceLocale !== targetLocale);
-
-    const permissionQuery = relChecker.sanitizedQuery?.read
-      ? await relChecker.sanitizedQuery.read({ filters: { id: { $in: batch.ids } } })
-      : { filters: { id: { $in: batch.ids } } };
-
-    const sanitizedQuery: Record<string, unknown> = {
-      ...permissionQuery,
-      fields,
-      ...(isLocalized ? { locale: 'all' } : {}),
-      ...(needsLocaleLookup ? { populate: { localizations: { fields } } } : {}),
-    };
-
-    const rawRows = await strapi.entityService.findMany(batch.targetUid, sanitizedQuery);
-    const targetMap: Record<string, RelationTargetRefItem> = {};
-    const missingLocaleSet = new Set<string>();
-    relationsByTarget[batch.targetUid] = targetMap;
-    missingLocalizationKeys[batch.targetUid] = missingLocaleSet;
-
-    for (const row of normalizeFindManyResult(rawRows)) {
-      if (relChecker.cannot.read(row)) {
-        continue;
-      }
-      const sourceId = typeof row['id'] === 'number' ? row['id'] : Number(row['id']);
-      if (!Number.isFinite(sourceId)) {
-        continue;
-      }
-
-      if (needsLocaleLookup && targetLocale && row['locale'] !== targetLocale) {
-        const localizations = Array.isArray(row['localizations'])
-          ? row['localizations'].filter(isPlainObject)
-          : [];
-        const counterpart = localizations.find((loc) => loc['locale'] === targetLocale);
-        if (counterpart && relChecker.can.read(counterpart)) {
-          const sanitizedCounterpart = await relChecker.sanitizeOutput(counterpart);
-          const item = toRelationTargetRefItem(
-            sanitizedCounterpart,
-            mainFieldName,
-            hasDraftAndPublish,
-            isLocalized,
-          );
-          if (item) {
-            targetMap[String(sourceId)] = item;
-            continue;
-          }
-        }
-        missingLocaleSet.add(String(sourceId));
-        continue;
-      }
-
-      const sanitizedRow = await relChecker.sanitizeOutput(row);
-      const item = toRelationTargetRefItem(
-        sanitizedRow,
-        mainFieldName,
-        hasDraftAndPublish,
-        isLocalized,
-      );
-      if (item) {
-        targetMap[String(sourceId)] = item;
-      }
-    }
-  }
-
-  const normalizedRefs: ExternalRef[] = externalRefs.map((ref) => {
-    if (ref.kind !== 'relation') {
-      return ref;
-    }
-    const relModelDef = strapi.contentTypes[ref.targetUid];
-    if (!relModelDef) {
-      return ref;
-    }
-    const isLocalizedTarget = relModelDef.pluginOptions?.i18n?.localized === true;
-    return isLocalizedTarget === ref.isLocalizedTarget ? ref : { ...ref, isLocalizedTarget };
-  });
-
-  const reconciled = reconcileResolvedReferences({
-    externalRefs: normalizedRefs,
-    resolution: {
-      mediaById,
-      relationsByTarget,
-      missingLocalizationKeys,
+  return resolveReferences(
+    {
+      targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
+      sourceLocale,
+      targetLocale,
+      externalRefs,
     },
-    sourceLocale,
-    targetLocale,
-  });
-
-  return {
-    ok: true,
-    resolvedRefs: reconciled.resolvedRefs,
-    warnings: reconciled.warnings,
-  };
+    createV4ResolvePort(strapi, { userAbility }),
+  );
 }

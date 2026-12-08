@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import serverPlugin from '../server/src';
+import { createV5ResolvePort } from '../server/src/services/resolve';
 import { V5_COMPONENTS, V5_CONTENT_TYPES } from './fixtures/strapi-v5-schema';
 
 interface FakePermissionChecker {
@@ -15,6 +16,7 @@ interface FakeResolveStrapiOptions {
   canReadModel?: boolean | ((modelUid: string) => boolean);
   canReadEntity?: (modelUid: string, entity: Record<string, unknown>) => boolean;
   sanitizeOutput?: (modelUid: string, entity: Record<string, unknown>) => Record<string, unknown>;
+  componentConfigurations?: Record<string, Record<string, unknown>>;
 }
 
 function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
@@ -24,6 +26,7 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
     canReadModel = true,
     canReadEntity = () => true,
     sanitizeOutput = (_uid, entity) => entity,
+    componentConfigurations = {},
   } = options;
 
   const docFindManyCalls: Array<{ uid: string; params: Record<string, unknown> }> = [];
@@ -78,6 +81,14 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
           service: (serviceName: string) => {
             if (serviceName === 'permission-checker') {
               return { create: permissionCheckerFactory };
+            }
+            if (serviceName === 'components') {
+              return {
+                findConfiguration: async (component: { uid: string }) => {
+                  const cfg = componentConfigurations[component.uid];
+                  return cfg ? structuredClone(cfg) : { uid: component.uid, metadatas: {} };
+                },
+              };
             }
             throw new Error(`Unexpected CM service: ${serviceName}`);
           },
@@ -200,469 +211,308 @@ function createFakeCtx(body: unknown, userAbility: unknown = { can: true }) {
   return ctx;
 }
 
-describe('Strapi v5 server adapter — POST /component-copier/resolve (Seam 2)', () => {
-  it('registers admin-authenticated resolve route, enforces target model RBAC (403), validates payloads (400), and fast-paths empty externalRefs', async () => {
+
+const USER_ABILITY = { can: () => true };
+
+function queryFor(
+  overrides: Partial<Parameters<ReturnType<typeof createV5ResolvePort>['findRelationTargets']>[0]>,
+) {
+  return {
+    targetUid: 'api::article.article',
+    ids: [],
+    documentIds: [],
+    localized: true,
+    sourceLocale: 'en',
+    targetLocale: null,
+    ...overrides,
+  };
+}
+
+describe('Strapi v5 resolve port', () => {
+  describe('findMediaAssets', () => {
+    it('looks Media Assets up by numeric id in plugin::upload.file, never through the Document Service', async () => {
+      const fake = createFakeStrapi({
+        uploadFiles: [
+          { id: 101, name: 'hero.png', url: '/uploads/hero.png', mime: 'image/png', secret: 'x' },
+          { id: 102, name: 'other.png', url: '/uploads/other.png', mime: 'image/png' },
+        ],
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const assets = await port.findMediaAssets([101, 404]);
+
+      expect(assets).toEqual([
+        expect.objectContaining({ id: 101, name: 'hero.png', url: '/uploads/hero.png' }),
+      ]);
+      expect(assets[0]).not.toHaveProperty('secret');
+      expect(fake.dbQueryFindManyCalls).toEqual([
+        expect.objectContaining({
+          uid: 'plugin::upload.file',
+          params: expect.objectContaining({ where: { id: { $in: [101, 404] } } }),
+        }),
+      ]);
+      expect(fake.docFindManyCalls).toHaveLength(0);
+    });
+
+    it('returns no Media Assets, without querying, when the editor cannot read the Media Library', async () => {
+      const fake = createFakeStrapi({
+        canReadModel: (uid) => uid !== 'plugin::upload.file',
+        uploadFiles: [{ id: 101, name: 'confidential.pdf', url: '/uploads/confidential.pdf' }],
+      });
+      const port = createV5ResolvePort(fake.strapi as never, {
+        userAbility: {
+          can: (action: string) =>
+            action !== 'plugin::upload.read' && action !== 'plugin::upload.assets.download',
+        },
+      });
+
+      expect(await port.findMediaAssets([101])).toEqual([]);
+      expect(fake.dbQueryFindManyCalls).toHaveLength(0);
+    });
+  });
+
+  describe('findRelationTargets, looked up as-is', () => {
+    it('finds targets by documentId in the source locale and requested status with a minimal projection, keyed by documentId', async () => {
+      const fake = createFakeStrapi({
+        documents: {
+          'api::article.article': [
+            { id: 11, documentId: 'art-lead', title: 'Lead Published', body: 'long', locale: 'en', status: 'published', publishedAt: '2026-11-01T10:00:00.000Z' },
+            { id: 99, documentId: 'art-lead', title: 'Lead Draft', locale: 'en', status: 'draft', publishedAt: null },
+            { id: 12, documentId: 'art-lead', title: 'Lead TR', locale: 'tr', status: 'published', publishedAt: '2026-11-01T10:00:00.000Z' },
+          ],
+        },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const lookup = await port.findRelationTargets(
+        queryFor({ ids: [99, 13], documentIds: ['art-lead', 'art-deleted'], status: 'published' }),
+      );
+
+      expect(lookup).toEqual({
+        found: {
+          'art-lead': {
+            id: 11,
+            documentId: 'art-lead',
+            mainField: 'Lead Published',
+            publishedAt: '2026-11-01T10:00:00.000Z',
+            locale: 'en',
+          },
+        },
+        missingLocalization: [],
+      });
+      expect(fake.docFindManyCalls).toEqual([
+        {
+          uid: 'api::article.article',
+          params: {
+            filters: { documentId: { $in: ['art-lead', 'art-deleted'] } },
+            locale: 'en',
+            status: 'published',
+            fields: ['id', 'documentId', 'title', 'publishedAt', 'locale'],
+          },
+        },
+      ]);
+      for (const call of fake.sanitizedQueryCalls) {
+        expect(call.query).not.toHaveProperty('fields');
+        expect(call.query).not.toHaveProperty('populate');
+      }
+    });
+
+    it('defaults to the draft status, and sends neither locale nor status for a non-localized target without draft and publish', async () => {
+      const fake = createFakeStrapi({
+        documents: {
+          'api::author.author': [
+            { id: 31, documentId: 'auth-ada', fullName: 'Ada', locale: 'en', status: 'draft', publishedAt: null },
+          ],
+          'api::category.category': [{ id: 21, documentId: 'cat-tech', name: 'Technology', slug: 'tech' }],
+        },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const authors = await port.findRelationTargets(
+        queryFor({ targetUid: 'api::author.author', documentIds: ['auth-ada'] }),
+      );
+      const categories = await port.findRelationTargets(
+        queryFor({ targetUid: 'api::category.category', documentIds: ['cat-tech'], localized: false }),
+      );
+
+      expect(authors.found['auth-ada']).toMatchObject({ id: 31, mainField: 'Ada' });
+      expect(categories.found).toEqual({
+        'cat-tech': { id: 21, documentId: 'cat-tech', mainField: 'Technology' },
+      });
+      expect(fake.docFindManyCalls.map((c) => [c.uid, c.params['locale'], c.params['status'], c.params['fields']])).toEqual([
+        ['api::author.author', 'en', 'draft', ['id', 'documentId', 'fullName', 'publishedAt', 'locale']],
+        ['api::category.category', undefined, undefined, ['id', 'documentId', 'name']],
+      ]);
+    });
+
+    it('falls back to an id lookup keyed by id when no documentIds are given', async () => {
+      const fake = createFakeStrapi({
+        documents: { 'api::category.category': [{ id: 21, documentId: 'cat-tech', name: 'Technology' }] },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const lookup = await port.findRelationTargets(
+        queryFor({ targetUid: 'api::category.category', ids: [21, 22], localized: false }),
+      );
+
+      expect(lookup.found).toEqual({
+        '21': { id: 21, documentId: 'cat-tech', mainField: 'Technology' },
+      });
+      expect(fake.docFindManyCalls[0]?.params['filters']).toEqual({ id: { $in: [21, 22] } });
+    });
+
+    it('returns nothing, without querying, when the editor cannot read the target content type', async () => {
+      const fake = createFakeStrapi({
+        canReadModel: (uid) => uid !== 'api::author.author',
+        documents: { 'api::author.author': [{ id: 9, documentId: 'auth-secret', fullName: 'Secret', locale: 'en', status: 'draft' }] },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const lookup = await port.findRelationTargets(
+        queryFor({ targetUid: 'api::author.author', documentIds: ['auth-secret'] }),
+      );
+
+      expect(lookup).toEqual({ found: {}, missingLocalization: [] });
+      expect(fake.docFindManyCalls).toHaveLength(0);
+    });
+
+    it('omits rows the editor cannot read and sanitizes the rest through field-level permissions', async () => {
+      const fake = createFakeStrapi({
+        canReadEntity: (_uid, entity) => entity['ownerId'] === 7,
+        sanitizeOutput: (_uid, { title: _title, ...rest }) => rest,
+        documents: {
+          'api::article.article': [
+            { id: 1, documentId: 'art-allowed', title: 'Secret Title', locale: 'en', status: 'draft', publishedAt: null, ownerId: 7 },
+            { id: 2, documentId: 'art-other', title: 'Other Owner', locale: 'en', status: 'draft', publishedAt: null, ownerId: 999 },
+          ],
+        },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const lookup = await port.findRelationTargets(
+        queryFor({ documentIds: ['art-allowed', 'art-other'] }),
+      );
+
+      expect(lookup).toEqual({
+        found: { 'art-allowed': { id: 1, documentId: 'art-allowed', publishedAt: null, locale: 'en' } },
+        missingLocalization: [],
+      });
+    });
+  });
+
+  describe('findRelationTargets, with Locale Resolution', () => {
+    it('returns each target in the target locale and reports a missing localization only for targets readable in the source locale', async () => {
+      const fake = createFakeStrapi({
+        canReadEntity: (_uid, entity) => entity['ownerId'] !== 999,
+        documents: {
+          'api::article.article': [
+            { id: 10, documentId: 'art-localized', title: 'English', locale: 'en', status: 'draft', publishedAt: null },
+            { id: 110, documentId: 'art-localized', title: 'Türkçe', locale: 'tr', status: 'draft', publishedAt: null },
+            { id: 11, documentId: 'art-no-tr', title: 'English only', locale: 'en', status: 'draft', publishedAt: null },
+            // Readable in the source locale; the tr localization exists but is hidden by RBAC.
+            { id: 13, documentId: 'art-hidden-tr', title: 'Visible EN', locale: 'en', status: 'draft', publishedAt: null },
+            { id: 113, documentId: 'art-hidden-tr', title: 'Hidden TR', locale: 'tr', status: 'draft', publishedAt: null, ownerId: 999 },
+            // Unreadable in the source locale: dropped, never disclosed as missing.
+            { id: 14, documentId: 'art-hidden-en', title: 'Hidden EN', locale: 'en', status: 'draft', publishedAt: null, ownerId: 999 },
+          ],
+        },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const lookup = await port.findRelationTargets(
+        queryFor({
+          documentIds: ['art-localized', 'art-no-tr', 'art-hidden-tr', 'art-hidden-en', 'art-deleted'],
+          targetLocale: 'tr',
+          status: 'draft',
+        }),
+      );
+
+      expect(lookup).toEqual({
+        found: {
+          'art-localized': {
+            id: 110,
+            documentId: 'art-localized',
+            mainField: 'Türkçe',
+            publishedAt: null,
+            locale: 'tr',
+          },
+        },
+        missingLocalization: ['art-no-tr', 'art-hidden-tr'],
+      });
+      expect(fake.docFindManyCalls.map((c) => c.params)).toEqual([
+        expect.objectContaining({ locale: 'tr', status: 'draft' }),
+        {
+          filters: { documentId: { $in: ['art-no-tr', 'art-hidden-tr', 'art-hidden-en', 'art-deleted'] } },
+          locale: 'en',
+          fields: ['id', 'documentId'],
+        },
+      ]);
+    });
+
+    it('skips the source-locale check when every target has a target-locale localization', async () => {
+      const fake = createFakeStrapi({
+        documents: {
+          'api::article.article': [
+            { id: 110, documentId: 'art-localized', title: 'Türkçe', locale: 'tr', status: 'draft', publishedAt: null },
+          ],
+        },
+      });
+      const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+      const lookup = await port.findRelationTargets(
+        queryFor({ documentIds: ['art-localized'], targetLocale: 'tr' }),
+      );
+
+      expect(Object.keys(lookup.found)).toEqual(['art-localized']);
+      expect(fake.docFindManyCalls).toHaveLength(1);
+    });
+  });
+});
+
+describe('Strapi v5 server adapter — POST /component-copier/resolve (smoke)', () => {
+  it('serves resolve behind admin auth and target-model RBAC, resolving references through core', async () => {
     const resolveRoute = serverPlugin.routes.admin.routes.find(
       (r) => r.method === 'POST' && r.path === '/resolve',
     );
-    expect(resolveRoute).toBeDefined();
     expect(resolveRoute?.handler).toBe('copier.resolve');
     expect(resolveRoute?.config?.policies).toContain('admin::isAuthenticatedAdmin');
 
-    // 1. Target model RBAC 403 — zero DB/Document Service queries executed
+    const controllerFor = (fake: ReturnType<typeof createFakeStrapi>) =>
+      serverPlugin.controllers.copier({ strapi: fake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+    const mediaRef = { kind: 'media', path: 'cover', multiple: false, ids: [10], metadata: [] };
+
     const denied = createFakeStrapi({ canReadModel: false });
-    const deniedController = serverPlugin.controllers.copier({ strapi: denied.strapi as never }) as unknown as {
-      resolve: (ctx: unknown) => Promise<void>;
-    };
     const deniedCtx = createFakeCtx({
       targetModelUid: 'api::page.page',
       sourceLocale: 'en',
       targetLocale: 'en',
-      targetStatus: 'draft',
-      externalRefs: [
-        { kind: 'media', path: 'cover', multiple: false, ids: [10], metadata: [] },
-      ],
+      externalRefs: [mediaRef],
     });
-
-    await deniedController.resolve(deniedCtx);
+    await controllerFor(denied).resolve(deniedCtx);
     expect(deniedCtx.status).toBe(403);
-    expect(denied.docFindManyCalls).toHaveLength(0);
     expect(denied.dbQueryFindManyCalls).toHaveLength(0);
 
-    // 2. Invalid payloads return 400
-    const allowed = createFakeStrapi();
-    const controller = serverPlugin.controllers.copier({ strapi: allowed.strapi as never }) as unknown as {
-      resolve: (ctx: unknown) => Promise<void>;
-    };
+    const fake = createFakeStrapi({
+      documents: {
+        'api::category.category': [{ id: 50, documentId: 'cat-global', name: 'Global News' }],
+      },
+    });
+    const invalidCtx = createFakeCtx({ targetModelUid: '', externalRefs: 'not-array' });
+    await controllerFor(fake).resolve(invalidCtx);
+    expect(invalidCtx.status).toBe(400);
 
-    const invalidBodyCtx = createFakeCtx({ targetModelUid: '', externalRefs: 'not-array' });
-    await controller.resolve(invalidBodyCtx);
-    expect(invalidBodyCtx.status).toBe(400);
-
-    const invalidStatusCtx = createFakeCtx({
-      targetModelUid: 'api::page.page',
+    const unknownCtx = createFakeCtx({
+      targetModelUid: 'api::gone.gone',
       sourceLocale: 'en',
       targetLocale: 'en',
-      targetStatus: 'archived',
       externalRefs: [],
     });
-    await controller.resolve(invalidStatusCtx);
-    expect(invalidStatusCtx.status).toBe(400);
+    await controllerFor(fake).resolve(unknownCtx);
+    expect(unknownCtx.status).toBe(404);
 
-    // 3. Empty externalRefs succeeds with zero DB/Document Service queries
-    const emptyCtx = createFakeCtx({
-      targetModelUid: 'api::page.page',
-      sourceLocale: 'en',
-      targetLocale: 'en',
-      targetStatus: 'draft',
-      externalRefs: [],
-    });
-    await controller.resolve(emptyCtx);
-    expect(emptyCtx.status).toBe(200);
-    expect(emptyCtx.body).toEqual({
-      resolvedRefs: [],
-      warnings: [],
-      targetMainFields: {},
-    });
-    expect(allowed.docFindManyCalls).toHaveLength(0);
-    expect(allowed.dbQueryFindManyCalls).toHaveLength(0);
-  });
-
-  it('batches Media Asset lookups via plugin::upload.file numeric id (never Document Service), preserves existing single/multiple/nested media, and warns on deleted files', async () => {
-    const { strapi, dbQueryFindManyCalls, docFindManyCalls } = createFakeStrapi({
-      uploadFiles: [
-        {
-          id: 101,
-          documentId: 'upload-doc-should-never-leak',
-          name: 'hero-cover.webp',
-          url: '/uploads/hero-cover.webp',
-          mime: 'image/webp',
-          width: 1920,
-          height: 1080,
-          formats: { thumbnail: { url: '/uploads/thumb_hero-cover.webp' } },
-          alternativeText: 'Hero cover',
-          caption: null,
-          provider_metadata: { bucket: 'internal-secret' },
-        },
-        {
-          id: 102,
-          documentId: 'upload-doc-2',
-          name: 'gallery-1.png',
-          url: '/uploads/gallery-1.png',
-          mime: 'image/png',
-          width: 800,
-          height: 600,
-        },
-        {
-          id: 104,
-          documentId: 'upload-doc-4',
-          name: 'nested-icon.svg',
-          url: '/uploads/nested-icon.svg',
-          mime: 'image/svg+xml',
-        },
-      ],
-    });
-
-    const controller = serverPlugin.controllers.copier({ strapi: strapi as never });
-    const ctx = createFakeCtx({
-      targetModelUid: 'api::page.page',
-      sourceLocale: 'en',
-      targetLocale: 'en',
-      targetStatus: 'draft',
-      externalRefs: [
-        {
-          kind: 'media',
-          path: 'cover',
-          multiple: false,
-          ids: [101],
-          metadata: [{ id: 101, name: 'old-name.webp', url: '/uploads/old.webp' }],
-        },
-        {
-          kind: 'media',
-          path: 'gallery',
-          multiple: true,
-          ids: [102, 999], // 999 was deleted from Media Library
-          metadata: [
-            { id: 102, name: 'gallery-1.png', url: '/uploads/gallery-1.png' },
-            { id: 999, name: 'deleted.png', url: '/uploads/deleted.png' },
-          ],
-        },
-        {
-          kind: 'media',
-          path: 'items[0].nestedCard.icon',
-          multiple: false,
-          ids: [104],
-          metadata: [{ id: 104, name: 'nested-icon.svg', url: '/uploads/nested-icon.svg' }],
-        },
-        {
-          kind: 'media',
-          path: 'items[0].nestedCard.attachments',
-          multiple: true,
-          ids: [101, 888], // 101 shared (deduplicated in query), 888 deleted
-          metadata: [
-            { id: 101, name: 'hero-cover.webp', url: '/uploads/hero-cover.webp' },
-            { id: 888, name: 'gone.pdf', url: '/uploads/gone.pdf' },
-          ],
-        },
-      ],
-    });
-
-    await controller.resolve(ctx as never);
-
-    expect(ctx.status).toBe(200);
-    // Single batched query to plugin::upload.file by numeric id; NEVER Document Service!
-    expect(docFindManyCalls).toHaveLength(0);
-    expect(dbQueryFindManyCalls).toHaveLength(1);
-    expect(dbQueryFindManyCalls[0]?.uid).toBe('plugin::upload.file');
-    const whereIds = (
-      (dbQueryFindManyCalls[0]?.params['where'] as Record<string, unknown>)['id'] as {
-        $in: number[];
-      }
-    ).$in;
-    expect(whereIds.sort((a, b) => a - b)).toEqual([101, 102, 104, 888, 999]);
-
-    const body = ctx.body as {
-      resolvedRefs: Array<{
-        kind: 'media';
-        path: string;
-        multiple: boolean;
-        ids: number[];
-        metadata: Array<Record<string, unknown>>;
-      }>;
-      warnings: Array<{ code: string; path?: string; count?: number }>;
-    };
-
-    expect(body.resolvedRefs).toHaveLength(4);
-    expect(body.resolvedRefs[0]).toMatchObject({
-      kind: 'media',
-      path: 'cover',
-      multiple: false,
-      ids: [101],
-    });
-    expect(body.resolvedRefs[0]?.metadata[0]?.['id']).toBe(101);
-    expect(body.resolvedRefs[0]?.metadata[0]?.['name']).toBe('hero-cover.webp');
-    expect(body.resolvedRefs[0]?.metadata[0]?.['documentId']).toBeUndefined();
-    expect(body.resolvedRefs[0]?.metadata[0]?.['provider_metadata']).toBeUndefined();
-
-    // Deleted 999 stripped from gallery, existing 102 kept
-    expect(body.resolvedRefs[1]).toMatchObject({
-      kind: 'media',
-      path: 'gallery',
-      multiple: true,
-      ids: [102],
-    });
-
-    // Deeply nested media resolved with numeric ids
-    expect(body.resolvedRefs[2]).toMatchObject({
-      kind: 'media',
-      path: 'items[0].nestedCard.icon',
-      ids: [104],
-    });
-    expect(body.resolvedRefs[3]).toMatchObject({
-      kind: 'media',
-      path: 'items[0].nestedCard.attachments',
-      ids: [101],
-    });
-
-    // Warnings emitted for both deleted media references
-    const mediaWarnings = body.warnings.filter((w) => w.code === 'MISSING_MEDIA_ASSET');
-    expect(mediaWarnings).toHaveLength(2);
-    expect(mediaWarnings.map((w) => w.path)).toEqual(['gallery', 'items[0].nestedCard.attachments']);
-  });
-
-  it('batches Relation Target lookups via Document Service findMany with minimal projection across all cardinalities, preserves non-localized targets, and warns on deleted targets', async () => {
-    const { strapi, docFindManyCalls } = createFakeStrapi({
-      documents: {
-        'api::article.article': [
-          {
-            id: 11,
-            documentId: 'art-lead',
-            title: 'Lead Article Published',
-            slug: 'lead-article',
-            locale: 'en',
-            status: 'published',
-            publishedAt: '2026-11-01T10:00:00.000Z',
-          },
-          {
-            id: 12,
-            documentId: 'art-feat-1',
-            title: 'Featured One Published',
-            slug: 'featured-one',
-            locale: 'en',
-            status: 'published',
-            publishedAt: '2026-11-02T10:00:00.000Z',
-          },
-          {
-            id: 99,
-            documentId: 'art-lead',
-            title: 'Lead Article Draft',
-            slug: 'lead-article',
-            locale: 'en',
-            status: 'draft',
-            publishedAt: null,
-          },
-        ],
-        'api::category.category': [
-          {
-            id: 21,
-            documentId: 'cat-tech',
-            name: 'Technology',
-            slug: 'tech',
-          },
-          {
-            id: 22,
-            documentId: 'cat-cloud',
-            name: 'Cloud',
-            slug: 'cloud',
-          },
-        ],
-        'api::author.author': [
-          {
-            id: 31,
-            documentId: 'auth-ada',
-            fullName: 'Ada Lovelace',
-            bio: 'Huge bio should not be projected',
-            locale: 'en',
-            status: 'published',
-            publishedAt: '2026-10-01T00:00:00.000Z',
-          },
-        ],
-      },
-    });
-
-    const controller = serverPlugin.controllers.copier({ strapi: strapi as never });
-    const ctx = createFakeCtx({
-      targetModelUid: 'api::page.page',
-      sourceLocale: 'en',
-      targetLocale: 'en',
-      targetStatus: 'published',
-      externalRefs: [
-        {
-          kind: 'relation',
-          path: 'leadArticle',
-          targetUid: 'api::article.article',
-          relationType: 'oneToOne',
-          isLocalizedTarget: true,
-          items: [{ id: 99, documentId: 'art-lead', mainField: 'Old Title', locale: 'en' }],
-        },
-        {
-          kind: 'relation',
-          path: 'featuredArticles',
-          targetUid: 'api::article.article',
-          relationType: 'oneToMany',
-          isLocalizedTarget: true,
-          items: [
-            { id: 12, documentId: 'art-feat-1', mainField: 'Featured One', locale: 'en' },
-            { id: 13, documentId: 'art-deleted', mainField: 'Deleted Article', locale: 'en' },
-          ],
-        },
-        {
-          kind: 'relation',
-          path: 'primaryCategory',
-          targetUid: 'api::category.category',
-          relationType: 'manyToOne',
-          isLocalizedTarget: false,
-          items: [{ id: 21, documentId: 'cat-tech', mainField: 'Technology' }],
-        },
-        {
-          kind: 'relation',
-          path: 'categories',
-          targetUid: 'api::category.category',
-          relationType: 'manyToMany',
-          isLocalizedTarget: false,
-          items: [
-            { id: 21, documentId: 'cat-tech', mainField: 'Technology' },
-            { id: 22, documentId: 'cat-cloud', mainField: 'Cloud' },
-          ],
-        },
-        {
-          kind: 'relation',
-          path: 'items[0].nestedCard.linkedArticle',
-          targetUid: 'api::article.article',
-          relationType: 'oneToOne',
-          isLocalizedTarget: true,
-          items: [{ id: 11, documentId: 'art-lead', mainField: 'Lead', locale: 'en' }],
-        },
-        {
-          kind: 'relation',
-          path: 'items[0].nestedCard.relatedAuthors',
-          targetUid: 'api::author.author',
-          relationType: 'manyToMany',
-          isLocalizedTarget: true,
-          items: [{ id: 31, documentId: 'auth-ada', mainField: 'Ada Lovelace', locale: 'en' }],
-        },
-      ],
-    });
-
-    await controller.resolve(ctx as never);
-
-    expect(ctx.status).toBe(200);
-    // Exactly 1 batched findMany call per distinct targetUid (3 total, zero N+1!)
-    expect(docFindManyCalls).toHaveLength(3);
-
-    const articleCall = docFindManyCalls.find((c) => c.uid === 'api::article.article');
-    expect(articleCall).toBeDefined();
-    expect(articleCall?.params['locale']).toBe('en');
-    expect(articleCall?.params['status']).toBe('published');
-    expect(articleCall?.params['populate']).toBeUndefined();
-    expect(articleCall?.params['fields']).toEqual(['id', 'documentId', 'title', 'publishedAt', 'locale']);
-    const queriedArticleIds = (
-      (articleCall?.params['filters'] as Record<string, unknown>)['documentId'] as { $in: string[] }
-    ).$in;
-    expect(queriedArticleIds.sort()).toEqual(['art-deleted', 'art-feat-1', 'art-lead']);
-
-    const categoryCall = docFindManyCalls.find((c) => c.uid === 'api::category.category');
-    expect(categoryCall).toBeDefined();
-    expect(categoryCall?.params['locale']).toBeUndefined();
-    expect(categoryCall?.params['status']).toBeUndefined();
-    expect(categoryCall?.params['fields']).toEqual(['id', 'documentId', 'name']);
-
-    const authorCall = docFindManyCalls.find((c) => c.uid === 'api::author.author');
-    expect(authorCall?.params['fields']).toEqual([
-      'id',
-      'documentId',
-      'fullName',
-      'publishedAt',
-      'locale',
-    ]);
-
-    const body = ctx.body as {
-      resolvedRefs: Array<{
-        kind: 'relation';
-        path: string;
-        relationType: string;
-        items: Array<Record<string, unknown>>;
-      }>;
-      warnings: Array<{ code: string; path?: string; count?: number }>;
-      targetMainFields: Record<string, string>;
-    };
-
-    expect(body.targetMainFields).toEqual({
-      'api::article.article': 'title',
-      'api::category.category': 'name',
-      'api::author.author': 'fullName',
-    });
-
-    const leadRef = body.resolvedRefs.find((r) => r.path === 'leadArticle');
-    expect(leadRef?.items).toEqual([
-      {
-        id: 11,
-        documentId: 'art-lead',
-        mainField: 'Lead Article Published',
-        publishedAt: '2026-11-01T10:00:00.000Z',
-        locale: 'en',
-      },
-    ]);
-
-    const featuredRef = body.resolvedRefs.find((r) => r.path === 'featuredArticles');
-    expect(featuredRef?.items).toHaveLength(1);
-    expect(featuredRef?.items[0]?.['documentId']).toBe('art-feat-1');
-
-    const categoriesRef = body.resolvedRefs.find((r) => r.path === 'categories');
-    expect(categoriesRef?.items.map((i) => i['documentId'])).toEqual(['cat-tech', 'cat-cloud']);
-
-    const nestedAuthorRef = body.resolvedRefs.find(
-      (r) => r.path === 'items[0].nestedCard.relatedAuthors',
-    );
-    expect(nestedAuthorRef?.items).toEqual([
-      {
-        id: 31,
-        documentId: 'auth-ada',
-        mainField: 'Ada Lovelace',
-        publishedAt: '2026-10-01T00:00:00.000Z',
-        locale: 'en',
-      },
-    ]);
-
-    expect(body.warnings).toEqual([
-      expect.objectContaining({
-        code: 'MISSING_RELATION_TARGET',
-        path: 'featuredArticles',
-        count: 1,
-      }),
-    ]);
-  });
-
-  it('performs cross-locale (i18n) Locale Resolution to targetLocale + targetStatus, keeps non-localized targets as-is, and distinguishes missing localizations from deleted targets', async () => {
-    const { strapi, docFindManyCalls } = createFakeStrapi({
-      documents: {
-        'api::article.article': [
-          {
-            id: 10,
-            documentId: 'art-localized',
-            title: 'English Article',
-            locale: 'en',
-            status: 'draft',
-            publishedAt: null,
-          },
-          {
-            id: 110,
-            documentId: 'art-localized',
-            title: 'Türkçe Makale',
-            locale: 'tr',
-            status: 'draft',
-            publishedAt: null,
-          },
-          {
-            id: 11,
-            documentId: 'art-no-tr',
-            title: 'English Only Article',
-            locale: 'en',
-            status: 'draft',
-            publishedAt: null,
-          },
-        ],
-        'api::category.category': [
-          {
-            id: 50,
-            documentId: 'cat-global',
-            name: 'Global News',
-          },
-        ],
-      },
-    });
-
-    const controller = serverPlugin.controllers.copier({ strapi: strapi as never });
+    // The Clipboard Item says the category is localized; the current schema says it is not.
     const ctx = createFakeCtx({
       targetModelUid: 'api::page.page',
       sourceLocale: 'en',
@@ -671,264 +521,51 @@ describe('Strapi v5 server adapter — POST /component-copier/resolve (Seam 2)',
       externalRefs: [
         {
           kind: 'relation',
-          path: 'featuredArticles',
-          targetUid: 'api::article.article',
-          relationType: 'oneToMany',
+          path: 'primaryCategory',
+          targetUid: 'api::category.category',
+          relationType: 'manyToOne',
           isLocalizedTarget: true,
-          items: [
-            { id: 10, documentId: 'art-localized', mainField: 'English Article', locale: 'en' },
-            { id: 11, documentId: 'art-no-tr', mainField: 'English Only Article', locale: 'en' },
-            { id: 12, documentId: 'art-deleted', mainField: 'Gone Article', locale: 'en' },
-          ],
+          items: [{ id: 50, documentId: 'cat-global', mainField: 'Old', locale: 'en' }],
         },
+      ],
+    });
+    await controllerFor(fake).resolve(ctx);
+
+    expect(ctx.status).toBe(200);
+    expect(ctx.body).toEqual({
+      resolvedRefs: [
         {
           kind: 'relation',
           path: 'primaryCategory',
           targetUid: 'api::category.category',
           relationType: 'manyToOne',
           isLocalizedTarget: false,
+          mainFieldName: 'name',
           items: [{ id: 50, documentId: 'cat-global', mainField: 'Global News' }],
         },
       ],
+      warnings: [],
     });
-
-    await controller.resolve(ctx as never);
-
-    expect(ctx.status).toBe(200);
-
-    const articleCalls = docFindManyCalls.filter((c) => c.uid === 'api::article.article');
-    // 1 batched query for targetLocale='tr' + 1 batched existence check for the 2 unresolved IDs in sourceLocale='en'
-    expect(articleCalls).toHaveLength(2);
-    expect(articleCalls[0]?.params['locale']).toBe('tr');
-    expect(articleCalls[0]?.params['status']).toBe('draft');
-    expect(articleCalls[1]?.params['locale']).toBe('en');
-    expect(articleCalls[1]?.params['fields']).toEqual(['id', 'documentId']);
-    const fallbackIds = (
-      (articleCalls[1]?.params['filters'] as Record<string, unknown>)['documentId'] as {
-        $in: string[];
-      }
-    ).$in;
-    expect(fallbackIds.sort()).toEqual(['art-deleted', 'art-no-tr']);
-
-    const body = ctx.body as {
-      resolvedRefs: Array<{
-        kind: 'relation';
-        path: string;
-        items: Array<Record<string, unknown>>;
-      }>;
-      warnings: Array<{ code: string; path?: string; count?: number }>;
-    };
-
-    const featuredRef = body.resolvedRefs.find((r) => r.path === 'featuredArticles');
-    expect(featuredRef?.items).toEqual([
-      {
-        id: 110,
-        documentId: 'art-localized',
-        mainField: 'Türkçe Makale',
-        publishedAt: null,
-        locale: 'tr',
-      },
-    ]);
-
-    const categoryRef = body.resolvedRefs.find((r) => r.path === 'primaryCategory');
-    expect(categoryRef?.items).toEqual([
-      {
-        id: 50,
-        documentId: 'cat-global',
-        mainField: 'Global News',
-      },
-    ]);
-
-    // Distinguishes missing localization vs deleted target!
-    expect(body.warnings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'MISSING_LOCALE_TARGET',
-          path: 'featuredArticles',
-          count: 1,
-        }),
-        expect.objectContaining({
-          code: 'MISSING_RELATION_TARGET',
-          path: 'featuredArticles',
-          count: 1,
-        }),
-      ]),
-    );
+    expect(fake.docFindManyCalls[0]?.params['locale']).toBeUndefined();
   });
 
-  it('enforces per-target Content Manager RBAC (model-level, row-level, and field-level sanitizeOutput) so unauthorized relation targets are never leaked', async () => {
-    const { strapi, docFindManyCalls } = createFakeStrapi({
-      canReadModel: (modelUid) => modelUid !== 'api::author.author',
-      canReadEntity: (modelUid, entity) =>
-        modelUid !== 'api::article.article' || entity['ownerId'] === 7,
-      sanitizeOutput: (modelUid, entity) => {
-        if (modelUid === 'api::article.article') {
-          return {
-            id: entity['id'],
-            documentId: entity['documentId'],
-            locale: entity['locale'],
-            publishedAt: entity['publishedAt'],
-            // title stripped by role field permission -> falls back gracefully
-          };
-        }
-        return entity;
-      },
-      documents: {
-        'api::article.article': [
-          {
-            id: 1,
-            documentId: 'art-allowed',
-            title: 'Allowed Secret Title',
-            locale: 'en',
-            status: 'draft',
-            publishedAt: null,
-            ownerId: 7,
+  it('implements mainFieldFor from Content Manager component configuration and selects that field in findRelationTargets', async () => {
+    const fake = createFakeStrapi({
+      componentConfigurations: {
+        'sections.hero': {
+          uid: 'sections.hero',
+          metadatas: {
+            featuredArticles: { edit: { mainField: 'slug' } },
           },
-          {
-            id: 2,
-            documentId: 'art-forbidden-row',
-            title: 'Other Owner Article',
-            locale: 'en',
-            status: 'draft',
-            publishedAt: null,
-            ownerId: 999,
-          },
-        ],
-        'api::author.author': [
-          {
-            id: 9,
-            documentId: 'auth-secret',
-            fullName: 'Secret Author',
-            locale: 'en',
-            status: 'draft',
-            publishedAt: null,
-          },
-        ],
-      },
-    });
-
-    const controller = serverPlugin.controllers.copier({ strapi: strapi as never });
-    const ctx = createFakeCtx({
-      targetModelUid: 'api::page.page',
-      sourceLocale: 'en',
-      targetLocale: 'en',
-      targetStatus: 'draft',
-      externalRefs: [
-        {
-          kind: 'relation',
-          path: 'featuredArticles',
-          targetUid: 'api::article.article',
-          relationType: 'oneToMany',
-          isLocalizedTarget: true,
-          items: [
-            { id: 1, documentId: 'art-allowed', mainField: 'Allowed', locale: 'en' },
-            { id: 2, documentId: 'art-forbidden-row', mainField: 'Other Owner', locale: 'en' },
-          ],
         },
-        {
-          kind: 'relation',
-          path: 'items[0].nestedCard.relatedAuthors',
-          targetUid: 'api::author.author',
-          relationType: 'manyToMany',
-          isLocalizedTarget: true,
-          items: [{ id: 9, documentId: 'auth-secret', mainField: 'Secret Author', locale: 'en' }],
-        },
-      ],
-    });
-
-    await controller.resolve(ctx as never);
-
-    expect(ctx.status).toBe(200);
-    // Unauthorized author model must NEVER be queried
-    expect(docFindManyCalls.some((c) => c.uid === 'api::author.author')).toBe(false);
-
-    const body = ctx.body as {
-      resolvedRefs: Array<{
-        kind: 'relation';
-        path: string;
-        items: Array<Record<string, unknown>>;
-      }>;
-      warnings: Array<{ code: string; path?: string; count?: number }>;
-    };
-
-    expect(body.resolvedRefs).toHaveLength(1);
-    expect(body.resolvedRefs[0]?.path).toBe('featuredArticles');
-    expect(body.resolvedRefs[0]?.items).toEqual([
-      {
-        id: 1,
-        documentId: 'art-allowed',
-        publishedAt: null,
-        locale: 'en',
       },
-    ]);
-
-    expect(body.warnings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'MISSING_RELATION_TARGET',
-          path: 'featuredArticles',
-          count: 1,
-        }),
-        expect.objectContaining({
-          code: 'MISSING_RELATION_TARGET',
-          path: 'items[0].nestedCard.relatedAuthors',
-          count: 1,
-        }),
-      ]),
-    );
-  });
-
-  it('enforces Media Asset upload read RBAC before querying plugin::upload.file and runs sanitizedQuery.read before attaching server-built fields', async () => {
-    // 1. Denied upload permission must NOT query plugin::upload.file or leak file metadata
-    const deniedUpload = createFakeStrapi({
-      canReadModel: (modelUid) => modelUid !== 'plugin::upload.file',
-      uploadFiles: [
-        { id: 101, name: 'confidential.pdf', url: '/uploads/confidential.pdf', mime: 'application/pdf' },
-      ],
-    });
-    const deniedController = serverPlugin.controllers.copier({ strapi: deniedUpload.strapi as never });
-    const deniedCtx = createFakeCtx(
-      {
-        targetModelUid: 'api::page.page',
-        sourceLocale: 'en',
-        targetLocale: 'en',
-        targetStatus: 'draft',
-        externalRefs: [
-          {
-            kind: 'media',
-            path: 'cover',
-            multiple: false,
-            ids: [101],
-            metadata: [{ id: 101, name: 'confidential.pdf', url: '/uploads/confidential.pdf' }],
-          },
-        ],
-      },
-      {
-        can: (action: string) =>
-          action !== 'plugin::upload.read' && action !== 'plugin::upload.assets.download',
-      },
-    );
-
-    await deniedController.resolve(deniedCtx as never);
-    expect(deniedCtx.status).toBe(200);
-    expect(deniedUpload.dbQueryFindManyCalls).toHaveLength(0);
-    const deniedBody = deniedCtx.body as {
-      resolvedRefs: unknown[];
-      warnings: Array<{ code: string; path?: string }>;
-    };
-    expect(deniedBody.resolvedRefs).toEqual([]);
-    expect(deniedBody.warnings).toContainEqual(
-      expect.objectContaining({ code: 'MISSING_MEDIA_ASSET', path: 'cover' }),
-    );
-
-    // 2. sanitizedQuery.read in /resolve must NOT receive server-built fields
-    const queryCheck = createFakeStrapi({
       documents: {
         'api::article.article': [
           {
             id: 10,
             documentId: 'art-1',
-            title: 'Article EN',
+            title: 'Article Title',
+            slug: 'article-slug',
             locale: 'en',
             status: 'draft',
             publishedAt: null,
@@ -936,37 +573,33 @@ describe('Strapi v5 server adapter — POST /component-copier/resolve (Seam 2)',
         ],
       },
     });
-    const queryCtrl = serverPlugin.controllers.copier({ strapi: queryCheck.strapi as never });
-    const queryCtx = createFakeCtx({
-      targetModelUid: 'api::page.page',
-      sourceLocale: 'en',
-      targetLocale: 'tr',
-      targetStatus: 'draft',
-      externalRefs: [
-        {
-          kind: 'relation',
-          path: 'featuredArticles',
-          targetUid: 'api::article.article',
-          relationType: 'oneToMany',
-          isLocalizedTarget: true,
-          items: [{ id: 10, documentId: 'art-1', mainField: 'Article EN', locale: 'en' }],
-        },
-      ],
-    });
+    const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
 
-    await queryCtrl.resolve(queryCtx as never);
-    expect(queryCtx.status).toBe(200);
-    expect(queryCheck.sanitizedQueryCalls.length).toBeGreaterThanOrEqual(2);
-    for (const call of queryCheck.sanitizedQueryCalls) {
-      expect(call.query).not.toHaveProperty('fields');
-      expect(call.query).not.toHaveProperty('populate');
-    }
-    expect(queryCheck.docFindManyCalls[0]?.params['fields']).toEqual([
+    expect(await port.mainFieldFor?.('sections.hero', 'featuredArticles')).toBe('slug');
+    expect(await port.mainFieldFor?.('sections.hero', 'unconfigured')).toBeUndefined();
+
+    const lookup = await port.findRelationTargets(
+      queryFor({
+        targetUid: 'api::article.article',
+        mainFieldName: 'slug',
+        documentIds: ['art-1'],
+        status: 'draft',
+      }),
+    );
+
+    expect(fake.docFindManyCalls[0]?.params['fields']).toEqual([
       'id',
       'documentId',
-      'title',
+      'slug',
       'publishedAt',
       'locale',
     ]);
+    expect(lookup.found['art-1']).toEqual({
+      id: 10,
+      documentId: 'art-1',
+      mainField: 'article-slug',
+      publishedAt: null,
+      locale: 'en',
+    });
   });
 });

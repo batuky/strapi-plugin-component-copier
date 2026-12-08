@@ -172,9 +172,8 @@ export interface FormatComponentForV4FormOptions {
   slotKind: SlotKind;
   data: Record<string, unknown>;
   resolvedRefs?: ExternalRef[];
-  componentMetadatas?: Record<string, Record<string, unknown>>;
-  modifiedSlotValue: unknown;
-  initialSlotValue: unknown;
+  currentSlotValue: unknown;
+  initialSlotValue?: unknown;
 }
 
 export function formatComponentForV4Form(
@@ -186,8 +185,7 @@ export function formatComponentForV4Form(
     slotKind,
     data,
     resolvedRefs = [],
-    componentMetadatas,
-    modifiedSlotValue,
+    currentSlotValue,
     initialSlotValue,
   } = options;
 
@@ -196,15 +194,12 @@ export function formatComponentForV4Form(
     resolvedRefs.length > 0
       ? hydrateV4ExternalRefs({
           data: formattedBody,
-          componentUid,
-          registry,
           resolvedRefs,
-          componentMetadatas,
         })
       : formattedBody;
 
   if (slotKind === 'dynamiczone' || slotKind === 'repeatable') {
-    const nextTempKey = getNextV4TempKey(modifiedSlotValue, initialSlotValue);
+    const nextTempKey = getNextV4TempKey(currentSlotValue, initialSlotValue);
     return {
       __temp_key__: nextTempKey,
       ...hydratedBody,

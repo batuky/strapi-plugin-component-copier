@@ -1,4 +1,5 @@
 import {
+  httpStatusForFailure,
   isPlainObject,
   validateExternalRef,
   type DocumentStatus,
@@ -107,6 +108,14 @@ function parseResolveBody(
     return { ok: false, error: 'Field "targetModelUid" must be a non-empty string.' };
   }
 
+  const componentUid = raw['componentUid'];
+  if (
+    componentUid !== undefined &&
+    (typeof componentUid !== 'string' || componentUid.trim().length === 0)
+  ) {
+    return { ok: false, error: 'Field "componentUid" must be a non-empty string when provided.' };
+  }
+
   const sourceLocale = raw['sourceLocale'];
   if (sourceLocale !== undefined && sourceLocale !== null && typeof sourceLocale !== 'string') {
     return { ok: false, error: 'Field "sourceLocale" must be a string or null.' };
@@ -141,6 +150,7 @@ function parseResolveBody(
     ok: true,
     body: {
       targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
       sourceLocale: (sourceLocale as string | null | undefined) ?? null,
       targetLocale: (targetLocale as string | null | undefined) ?? null,
       ...(targetStatus !== undefined ? { targetStatus: targetStatus as DocumentStatus } : {}),
@@ -189,8 +199,15 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
       model: body.modelUid,
     });
 
+    // Model-level read RBAC before any query or Component Slot disclosure.
     if (permissionChecker.cannot.read()) {
       ctx.forbidden('You do not have permission to read this content type.');
+      return;
+    }
+
+    const model = strapi.contentTypes[body.modelUid];
+    if (model && model.kind !== 'singleType' && !body.documentId) {
+      ctx.badRequest('Field "documentId" is required for collection types.');
       return;
     }
 
@@ -204,9 +221,10 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     });
 
     if (!result.ok) {
-      if (result.status === 403) {
+      const status = httpStatusForFailure(result.reason);
+      if (status === 403) {
         ctx.forbidden(result.message);
-      } else if (result.status === 404) {
+      } else if (status === 404) {
         ctx.notFound(result.message);
       } else {
         ctx.badRequest(result.message);
@@ -256,17 +274,13 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     const result = await copierService.resolveExternalReferences({
       ...body,
       userAbility: ctx.state.userAbility,
-      createPermissionChecker: (model: string) =>
-        permissionCheckerService.create({
-          userAbility: ctx.state.userAbility,
-          model,
-        }),
     });
 
     if (!result.ok) {
-      if (result.status === 403) {
+      const status = httpStatusForFailure(result.reason);
+      if (status === 403) {
         ctx.forbidden(result.message);
-      } else if (result.status === 404) {
+      } else if (status === 404) {
         ctx.notFound(result.message);
       } else {
         ctx.badRequest(result.message);
@@ -278,7 +292,6 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     ctx.body = {
       resolvedRefs: result.resolvedRefs,
       warnings: result.warnings,
-      targetMainFields: result.targetMainFields,
     };
   },
 });

@@ -150,6 +150,7 @@ export interface ExternalRelationRef {
   targetUid: string;
   relationType: RelationType;
   isLocalizedTarget: boolean;
+  mainFieldName?: string;
   items: RelationTargetRefItem[];
 }
 
