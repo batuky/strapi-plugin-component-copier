@@ -262,7 +262,7 @@ describe('Reference Resolution', () => {
     });
   });
 
-  it('batches one Relation Target lookup per content type and passes the requested status through', async () => {
+  it('batches one Relation Target lookup per content type and passes the source locale and requested status through', async () => {
     const port = createFakeResolvePort({
       targets: { 'api::tag.tag': [{ id: 1 }, { id: 2 }], 'api::blog.blog': [{ id: 101, locale: 'tr' }] },
     });
@@ -282,8 +282,8 @@ describe('Reference Resolution', () => {
     );
 
     expect(port.relationCalls).toEqual([
-      { targetUid: 'api::tag.tag', ids: [1, 2], documentIds: [], localized: false, targetLocale: null, status: 'draft' },
-      { targetUid: 'api::blog.blog', ids: [101], documentIds: [], localized: true, targetLocale: null, status: 'draft' },
+      { targetUid: 'api::tag.tag', ids: [1, 2], documentIds: [], localized: false, sourceLocale: 'tr', targetLocale: null, status: 'draft' },
+      { targetUid: 'api::blog.blog', ids: [101], documentIds: [], localized: true, sourceLocale: 'tr', targetLocale: null, status: 'draft' },
     ]);
   });
 });

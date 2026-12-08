@@ -202,6 +202,7 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
         ids: [1, 3],
         documentIds: [],
         localized: false,
+        sourceLocale: null,
         targetLocale: null,
       });
       const privileges = await port.findRelationTargets({
@@ -209,6 +210,7 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
         ids: [50],
         documentIds: [],
         localized: false,
+        sourceLocale: null,
         targetLocale: null,
       });
 
@@ -236,7 +238,7 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
           'api::tag.tag': { 1: { id: 1, name: 'Restricted Title' }, 2: { id: 2, name: 'Forbidden Row' } },
         },
       });
-      const query = { documentIds: [], localized: false, targetLocale: null };
+      const query = { documentIds: [], localized: false, sourceLocale: null, targetLocale: null };
 
       const privileges = await port.findRelationTargets({ ...query, targetUid: 'api::privilege.privilege', ids: [50] });
       const tags = await port.findRelationTargets({ ...query, targetUid: 'api::tag.tag', ids: [1, 2] });
@@ -254,6 +256,7 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
         ids: [101],
         documentIds: [],
         localized: true,
+        sourceLocale: 'tr',
         targetLocale: null,
       });
 
@@ -279,6 +282,7 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
         ids: [101, 102, 103, 104, 105],
         documentIds: [],
         localized: true,
+        sourceLocale: 'tr',
         targetLocale: 'en',
       });
 
@@ -314,6 +318,7 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
         ids: [101],
         documentIds: [],
         localized: true,
+        sourceLocale: 'tr',
         targetLocale: 'en',
       });
 

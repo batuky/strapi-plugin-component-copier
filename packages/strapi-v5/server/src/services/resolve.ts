@@ -1,15 +1,16 @@
 import {
   isPlainObject,
   MEDIA_POPULATE_FIELDS,
-  planExternalReferenceResolution,
-  reconcileResolvedReferences,
   resolveMainField,
+  resolveReferences,
   toMediaAssetMetadata,
-  type CopierWarning,
   type DocumentStatus,
   type ExternalRef,
   type MediaAssetMetadata,
+  type ReferenceResolutionResult,
   type RelationTargetRefItem,
+  type ResolvePort,
+  type SchemaRegistry,
 } from '@strapi-plugin-component-copier/core';
 import {
   normalizeRegistryFromStrapi,
@@ -24,22 +25,26 @@ export interface ResolveExternalReferencesParams {
   targetStatus?: DocumentStatus;
   externalRefs: ExternalRef[];
   userAbility: unknown;
-  createPermissionChecker: (model: string) => StrapiPermissionChecker;
 }
 
+/**
+ * Core's result, plus the per-target Main Field map the admin still reads to label relations.
+ * Core behaviour does not depend on it; it goes away with the v5 Main Field ticket.
+ */
 export type ResolveExternalReferencesResult =
-  | {
-      ok: true;
-      resolvedRefs: ExternalRef[];
-      warnings: CopierWarning[];
+  | (Extract<ReferenceResolutionResult, { ok: true }> & {
       targetMainFields: Record<string, string>;
-    }
-  | { ok: false; status: 400 | 403 | 404; message: string };
+    })
+  | Extract<ReferenceResolutionResult, { ok: false }>;
+
+interface PermissionCheckerService {
+  create: (params: { userAbility: unknown; model: string }) => StrapiPermissionChecker;
+}
 
 const UPLOAD_FILE_UID = 'plugin::upload.file';
 
 function canReadMediaAssets(
-  createPermissionChecker: (model: string) => StrapiPermissionChecker,
+  permissionCheckerService: PermissionCheckerService,
   userAbility: unknown,
 ): boolean {
   const caslAbility = userAbility as { can?: (action: string, subject?: string) => boolean };
@@ -53,8 +58,7 @@ function canReadMediaAssets(
   }
 
   try {
-    const uploadChecker = createPermissionChecker(UPLOAD_FILE_UID);
-    return uploadChecker.can.read();
+    return permissionCheckerService.create({ userAbility, model: UPLOAD_FILE_UID }).can.read();
   } catch {
     return false;
   }
@@ -63,7 +67,7 @@ function canReadMediaAssets(
 function buildMinimalRelationFields(
   mainFieldName: string | undefined,
   hasDraftAndPublish: boolean,
-  isLocalizedModel: boolean,
+  isLocalized: boolean,
 ): string[] {
   const fields: string[] = ['id', 'documentId'];
   if (mainFieldName && !fields.includes(mainFieldName)) {
@@ -72,7 +76,7 @@ function buildMinimalRelationFields(
   if (hasDraftAndPublish) {
     fields.push('publishedAt');
   }
-  if (isLocalizedModel) {
+  if (isLocalized) {
     fields.push('locale');
   }
   return fields;
@@ -120,196 +124,168 @@ function toRelationTargetRefItem(
   return item;
 }
 
+export interface V5ResolvePortOptions {
+  userAbility: unknown;
+}
+
+/**
+ * The v5 resolve port: Media Asset lookup in `plugin::upload.file` under Media Library RBAC, and
+ * Relation Target lookup through the Document Service by documentId, with locale and status in
+ * the Content Manager permission query, row-level RBAC and output sanitization. A target-locale
+ * counterpart is the same documentId in the target locale; a target without one is reported as a
+ * missing localization only when the editor can read it in the source locale.
+ */
+export function createV5ResolvePort(
+  strapi: StrapiV5Runtime,
+  { userAbility }: V5ResolvePortOptions,
+): ResolvePort {
+  const permissionCheckerService = strapi
+    .plugin('content-manager')
+    .service('permission-checker') as PermissionCheckerService;
+  const registry = normalizeRegistryFromStrapi(strapi);
+
+  return {
+    registry,
+
+    async findMediaAssets(ids) {
+      if (!strapi.db?.query || !canReadMediaAssets(permissionCheckerService, userAbility)) {
+        return [];
+      }
+      const files = await strapi.db.query(UPLOAD_FILE_UID).findMany({
+        where: { id: { $in: ids } },
+        select: [...MEDIA_POPULATE_FIELDS],
+      });
+      const assets: MediaAssetMetadata[] = [];
+      for (const file of files) {
+        const meta = isPlainObject(file) ? toMediaAssetMetadata(file) : null;
+        if (meta) {
+          assets.push(meta);
+        }
+      }
+      return assets;
+    },
+
+    async findRelationTargets({ targetUid, ids, documentIds, localized, sourceLocale, targetLocale, status }) {
+      const found: Record<string, RelationTargetRefItem> = {};
+      const missingLocalization: string[] = [];
+      const targetSchema = registry.contentTypes[targetUid];
+      const docsApi = strapi.documents(targetUid);
+      if (!targetSchema || typeof docsApi.findMany !== 'function') {
+        return { found, missingLocalization };
+      }
+
+      const checker = permissionCheckerService.create({ userAbility, model: targetUid });
+      if (checker.cannot.read()) {
+        return { found, missingLocalization };
+      }
+
+      const useDocumentIds = documentIds.length > 0;
+      if (!useDocumentIds && ids.length === 0) {
+        return { found, missingLocalization };
+      }
+
+      const hasDraftAndPublish = targetSchema.options?.draftAndPublish !== false;
+      const lookupStatus = hasDraftAndPublish ? (status ?? 'draft') : undefined;
+      // Without Locale Resolution, a target is looked up in the locale it was recorded in.
+      const lookupLocale = localized ? (targetLocale ?? sourceLocale ?? undefined) : undefined;
+      const mainFieldName = resolveMainField(targetSchema);
+
+      const permissionQuery = await checker.sanitizedQuery.read({
+        filters: useDocumentIds ? { documentId: { $in: documentIds } } : { id: { $in: ids } },
+        ...(lookupLocale !== undefined ? { locale: lookupLocale } : {}),
+        ...(lookupStatus !== undefined ? { status: lookupStatus } : {}),
+      });
+      const rows = await docsApi.findMany({
+        ...permissionQuery,
+        fields: buildMinimalRelationFields(mainFieldName, hasDraftAndPublish, localized),
+      });
+
+      for (const row of rows) {
+        if (!isPlainObject(row) || checker.cannot.read(row)) {
+          continue;
+        }
+        const item = toRelationTargetRefItem(await checker.sanitizeOutput(row), mainFieldName);
+        if (!item) {
+          continue;
+        }
+        if (useDocumentIds && item.documentId) {
+          found[item.documentId] = item;
+        } else if (item.id !== undefined) {
+          found[String(item.id)] = item;
+        }
+      }
+
+      if (targetLocale === null || !sourceLocale || !useDocumentIds) {
+        return { found, missingLocalization };
+      }
+
+      // Tell a missing localization apart from a deleted or unreadable target: only a target the
+      // editor can read in the source locale counts as missing.
+      const unresolved = documentIds.filter((documentId) => !(documentId in found));
+      if (unresolved.length === 0) {
+        return { found, missingLocalization };
+      }
+      const sourceQuery = await checker.sanitizedQuery.read({
+        filters: { documentId: { $in: unresolved } },
+        locale: sourceLocale,
+      });
+      const sourceRows = await docsApi.findMany({ ...sourceQuery, fields: ['id', 'documentId'] });
+      for (const row of sourceRows) {
+        if (!isPlainObject(row) || checker.cannot.read(row)) {
+          continue;
+        }
+        const documentId = row['documentId'];
+        if (
+          typeof documentId === 'string' &&
+          unresolved.includes(documentId) &&
+          !missingLocalization.includes(documentId)
+        ) {
+          missingLocalization.push(documentId);
+        }
+      }
+
+      return { found, missingLocalization };
+    },
+  };
+}
+
+function targetMainFieldsFor(
+  registry: SchemaRegistry,
+  externalRefs: ExternalRef[],
+): Record<string, string> {
+  const mainFields: Record<string, string> = {};
+  for (const ref of externalRefs) {
+    if (ref.kind !== 'relation' || ref.targetUid in mainFields) {
+      continue;
+    }
+    const schema = registry.contentTypes[ref.targetUid];
+    const mainField = schema ? resolveMainField(schema) : undefined;
+    if (mainField) {
+      mainFields[ref.targetUid] = mainField;
+    }
+  }
+  return mainFields;
+}
+
 export async function resolveExternalReferences(
   strapi: StrapiV5Runtime,
   params: ResolveExternalReferencesParams,
 ): Promise<ResolveExternalReferencesResult> {
-  const {
-    targetModelUid,
-    sourceLocale,
-    targetLocale,
-    targetStatus,
-    externalRefs,
-    userAbility,
-    createPermissionChecker,
-  } = params;
-  const registry = normalizeRegistryFromStrapi(strapi);
-
-  if (!registry.contentTypes[targetModelUid]) {
-    return {
-      ok: false,
-      status: 404,
-      message: `Content type "${targetModelUid}" was not found.`,
-    };
-  }
-
-  if (externalRefs.length === 0) {
-    return {
-      ok: true,
-      resolvedRefs: [],
-      warnings: [],
-      targetMainFields: {},
-    };
-  }
-
-  const plan = planExternalReferenceResolution({
-    externalRefs,
-    sourceLocale,
-    targetLocale,
-    ...(targetStatus !== undefined ? { targetStatus } : {}),
-  });
-
-  const mediaById: Record<number, MediaAssetMetadata> = {};
-  const relationsByTarget: Record<string, Record<string, RelationTargetRefItem>> = {};
-  const missingLocalizationKeys: Record<string, string[]> = {};
-  const targetMainFields: Record<string, string> = {};
-
-  if (
-    plan.mediaIds.length > 0 &&
-    strapi.db?.query &&
-    canReadMediaAssets(createPermissionChecker, userAbility)
-  ) {
-    const files = await strapi.db.query(UPLOAD_FILE_UID).findMany({
-      where: { id: { $in: plan.mediaIds } },
-      select: [...MEDIA_POPULATE_FIELDS],
-    });
-    for (const file of files) {
-      if (!isPlainObject(file)) {
-        continue;
-      }
-      const meta = toMediaAssetMetadata(file);
-      if (meta) {
-        mediaById[meta.id] = meta;
-      }
-    }
-  }
-
-  for (const batch of plan.relationBatches) {
-    const targetSchema = registry.contentTypes[batch.targetUid];
-    if (!targetSchema) {
-      continue;
-    }
-
-    const mainFieldName = resolveMainField(targetSchema);
-    if (mainFieldName) {
-      targetMainFields[batch.targetUid] = mainFieldName;
-    }
-
-    const relPermissionChecker = createPermissionChecker(batch.targetUid);
-    if (relPermissionChecker.cannot.read()) {
-      continue;
-    }
-
-    const docsApi = strapi.documents(batch.targetUid);
-    if (typeof docsApi.findMany !== 'function') {
-      continue;
-    }
-
-    const isLocalizedModel = targetSchema.pluginOptions?.i18n?.localized === true;
-    const hasDraftAndPublish = targetSchema.options?.draftAndPublish !== false;
-    const effectiveStatus: DocumentStatus | undefined = hasDraftAndPublish
-      ? (targetStatus ?? 'draft')
-      : undefined;
-    const effectiveLocale: string | undefined = isLocalizedModel
-      ? (targetLocale ?? sourceLocale ?? undefined)
-      : undefined;
-
-    const useDocumentIds = batch.documentIds.length > 0;
-    const filters: Record<string, unknown> = useDocumentIds
-      ? { documentId: { $in: batch.documentIds } }
-      : { id: { $in: batch.ids } };
-
-    if (!useDocumentIds && batch.ids.length === 0) {
-      continue;
-    }
-
-    const fields = buildMinimalRelationFields(mainFieldName, hasDraftAndPublish, isLocalizedModel);
-    const permissionQuery = await relPermissionChecker.sanitizedQuery.read({
-      filters,
-      ...(effectiveLocale !== undefined ? { locale: effectiveLocale } : {}),
-      ...(effectiveStatus !== undefined ? { status: effectiveStatus } : {}),
-    });
-    const query: Record<string, unknown> = {
-      ...permissionQuery,
-      fields,
-    };
-
-    const foundDocs = await docsApi.findMany(query);
-    const targetMap: Record<string, RelationTargetRefItem> = {};
-
-    for (const rawDoc of foundDocs) {
-      if (!isPlainObject(rawDoc) || relPermissionChecker.cannot.read(rawDoc)) {
-        continue;
-      }
-      const safeDoc = await relPermissionChecker.sanitizeOutput(rawDoc);
-      const refItem = toRelationTargetRefItem(safeDoc, mainFieldName);
-      if (!refItem) {
-        continue;
-      }
-      if (useDocumentIds && refItem.documentId) {
-        targetMap[refItem.documentId] = refItem;
-      } else if (refItem.id !== undefined) {
-        targetMap[String(refItem.id)] = refItem;
-        if (refItem.documentId) {
-          targetMap[refItem.documentId] = refItem;
-        }
-      }
-    }
-
-    relationsByTarget[batch.targetUid] = targetMap;
-
-    const isCrossLocale =
-      isLocalizedModel &&
-      typeof sourceLocale === 'string' &&
-      sourceLocale.length > 0 &&
-      typeof targetLocale === 'string' &&
-      targetLocale.length > 0 &&
-      sourceLocale !== targetLocale;
-
-    if (isCrossLocale && useDocumentIds) {
-      const unresolvedDocIds = batch.documentIds.filter((docId) => !(docId in targetMap));
-      if (unresolvedDocIds.length > 0) {
-        const sourcePermQuery = await relPermissionChecker.sanitizedQuery.read({
-          filters: { documentId: { $in: unresolvedDocIds } },
-          locale: sourceLocale,
-        });
-        const sourceCheckQuery: Record<string, unknown> = {
-          ...sourcePermQuery,
-          fields: ['id', 'documentId'],
-        };
-        const existingInSource = await docsApi.findMany(sourceCheckQuery);
-        const missingKeys: string[] = [];
-        for (const rawSourceDoc of existingInSource) {
-          if (!isPlainObject(rawSourceDoc) || relPermissionChecker.cannot.read(rawSourceDoc)) {
-            continue;
-          }
-          const docId = rawSourceDoc['documentId'];
-          if (typeof docId === 'string' && docId.length > 0 && !missingKeys.includes(docId)) {
-            missingKeys.push(docId);
-          }
-        }
-        if (missingKeys.length > 0) {
-          missingLocalizationKeys[batch.targetUid] = missingKeys;
-        }
-      }
-    }
-  }
-
-  const reconciled = reconcileResolvedReferences({
-    externalRefs,
-    resolution: {
-      mediaById,
-      relationsByTarget,
-      missingLocalizationKeys,
+  const { targetModelUid, sourceLocale, targetLocale, targetStatus, externalRefs, userAbility } =
+    params;
+  const port = createV5ResolvePort(strapi, { userAbility });
+  const result = await resolveReferences(
+    {
+      targetModelUid,
+      sourceLocale,
+      targetLocale,
+      externalRefs,
+      ...(targetStatus !== undefined ? { status: targetStatus } : {}),
     },
-    sourceLocale,
-    targetLocale,
-  });
-
-  return {
-    ok: true,
-    resolvedRefs: reconciled.resolvedRefs,
-    warnings: reconciled.warnings,
-    targetMainFields,
-  };
+    port,
+  );
+  if (!result.ok) {
+    return result;
+  }
+  return { ...result, targetMainFields: targetMainFieldsFor(port.registry, externalRefs) };
 }
