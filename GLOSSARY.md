@@ -37,8 +37,12 @@ An existing content-type entry linked from inside a component; preserved by refe
 _Avoid_: Linked record, foreign entity
 
 **Locale Resolution**:
-The process of mapping a localized Relation Target from the Source Entry's locale to its corresponding localization in the Target Entry's locale, skipping and reporting any missing localization.
+The process of mapping a localized Relation Target from the Source Entry's locale to its corresponding localization in the Target Entry's locale, skipping and reporting any missing localization. It applies only when the Relation Target's content type is localized in the current schema and both locales are known and differ. A localization counts as *missing* only when the editor can read the Relation Target in the source locale; a target that is gone or unreadable is dropped instead, so its existence is never disclosed.
 _Avoid_: Translation lookup, i18n sync
+
+**Main Field**:
+The attribute whose value labels a Relation Target in the Edit View, as configured in the Content Manager for that relation field within its component, falling back to the target content type's default.
+_Avoid_: Display field, label field, title
 
 **Paste Placement**:
 The chosen destination behavior when injecting a Clipboard Item—top, bottom, or after a specific index for Dynamic Zones and Repeatable Components, or an explicit overwrite for a populated Single Component.
