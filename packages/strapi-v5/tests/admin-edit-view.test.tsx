@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { DesignSystemProvider } from '@strapi/design-system';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'react-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1063,5 +1063,36 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
       expect(stored.map((c) => c.clipId)).toEqual(['clip-v5-6', 'clip-v5-5', 'clip-v5-1']);
     });
     expect(mockGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads Clipboard History only on storage events for the clipboard key or a full storage clear', () => {
+    setupEditViewState();
+    seedHistory([makeClip({ clipId: 'clip-initial', previewLabel: 'Initial Hero' })]);
+
+    renderPanel({ documentId: 'page-doc-1' });
+    expect(screen.getByText(/1 item in clipboard/i)).toBeInTheDocument();
+
+    // 1. Unrelated storage event must NOT reload Clipboard History from localStorage
+    seedHistory([
+      makeClip({ clipId: 'clip-initial', previewLabel: 'Initial Hero' }),
+      makeClip({ clipId: 'clip-tab-b', previewLabel: 'Synced Hero' }),
+    ]);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'STRAPI_THEME' }));
+    });
+    expect(screen.getByText(/1 item in clipboard/i)).toBeInTheDocument();
+
+    // 2. Clipboard storage key event reloads Clipboard History
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: CLIPBOARD_STORAGE_KEY }));
+    });
+    expect(screen.getByText(/2 items in clipboard/i)).toBeInTheDocument();
+
+    // 3. Full storage clear (key === null) reloads Clipboard History
+    window.localStorage.clear();
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    expect(screen.getByText(/Empty clipboard/i)).toBeInTheDocument();
   });
 });
