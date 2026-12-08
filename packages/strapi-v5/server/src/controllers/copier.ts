@@ -265,17 +265,13 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     const result = await copierService.resolveExternalReferences({
       ...body,
       userAbility: ctx.state.userAbility,
-      createPermissionChecker: (model: string) =>
-        permissionCheckerService.create({
-          userAbility: ctx.state.userAbility,
-          model,
-        }),
     });
 
     if (!result.ok) {
-      if (result.status === 403) {
+      const status = httpStatusForFailure(result.reason);
+      if (status === 403) {
         ctx.forbidden(result.message);
-      } else if (result.status === 404) {
+      } else if (status === 404) {
         ctx.notFound(result.message);
       } else {
         ctx.badRequest(result.message);

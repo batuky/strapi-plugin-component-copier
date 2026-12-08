@@ -40,6 +40,12 @@ export interface RelationTargetQuery {
   /** Whether the content type is localized in the current schema. */
   localized: boolean;
   /**
+   * Locale of the Source Entry, i.e. the locale the targets were recorded in. A major that
+   * addresses localizations by locale (v5) looks as-is targets up here, and checks here whether a
+   * target lacking a target-locale localization is still readable in the source locale.
+   */
+  sourceLocale: string | null;
+  /**
    * Set only when Locale Resolution applies: return each target's localization in this locale.
    * Null means look the targets up as-is.
    */
@@ -115,6 +121,7 @@ export async function resolveReferences(
       ids: batch.ids,
       documentIds: batch.documentIds,
       localized: batch.isLocalizedTarget,
+      sourceLocale,
       targetLocale: batch.requiresLocaleResolution ? targetLocale : null,
       ...(status !== undefined ? { status } : {}),
     });
