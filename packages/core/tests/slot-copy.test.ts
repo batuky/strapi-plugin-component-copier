@@ -208,6 +208,33 @@ describe('Slot Copy', () => {
         expect.objectContaining({ code: 'MAX_DEPTH_REACHED' }),
       );
     });
+
+    it.each([
+      ['without a component hint', undefined],
+      ['with a component hint', 'sections.hero'],
+    ])(
+      'returns only the copied item’s warnings, never those of cyclic Dynamic Zone sibling schemas (%s)',
+      async (_label, componentUid) => {
+        const port = createFakeCopyPort({
+          entry: {
+            id: 1,
+            contentSections: [
+              { id: 10, __component: 'sections.hero', heading: 'Deep', cards: [{ id: 20, badge: { id: 30 } }] },
+            ],
+          },
+        });
+
+        const result = await copySlotItem(
+          request({ index: 0, ...(componentUid ? { componentUid } : {}) }),
+          { maxDepth: 1 },
+          port,
+        );
+
+        expect(result.ok && result.warnings).toEqual([
+          expect.objectContaining({ code: 'MAX_DEPTH_REACHED', path: 'cards[0].badge' }),
+        ]);
+      },
+    );
   });
 
   describe('failure reasons', () => {

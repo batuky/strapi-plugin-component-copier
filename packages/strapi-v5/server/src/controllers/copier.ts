@@ -1,4 +1,5 @@
 import {
+  httpStatusForFailure,
   isPlainObject,
   validateExternalRef,
   type DocumentStatus,
@@ -189,8 +190,15 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
       model: body.modelUid,
     });
 
+    // Model-level read RBAC before any query or Component Slot disclosure.
     if (permissionChecker.cannot.read()) {
       ctx.forbidden('You do not have permission to read this content type.');
+      return;
+    }
+
+    const model = strapi.contentTypes[body.modelUid];
+    if (model && model.kind !== 'singleType' && !body.documentId) {
+      ctx.badRequest('Field "documentId" is required for collection types.');
       return;
     }
 
@@ -204,9 +212,10 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     });
 
     if (!result.ok) {
-      if (result.status === 403) {
+      const status = httpStatusForFailure(result.reason);
+      if (status === 403) {
         ctx.forbidden(result.message);
-      } else if (result.status === 404) {
+      } else if (status === 404) {
         ctx.notFound(result.message);
       } else {
         ctx.badRequest(result.message);
