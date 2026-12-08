@@ -956,12 +956,76 @@ describe('Strapi v4 Admin Seam 3 — Single & Repeatable Slots, Clipboard Histor
     const pasteLatestTr = screen.getByRole('button', { name: /Son Kopyalananı Yapıştır/i });
     await user.click(pasteLatestTr);
 
-    // Must NOT silently overwrite; opens Paste modal with Turkish tabs and overwrite confirmation
+    // Must NOT silently overwrite or show an error/warning notification; opens Paste modal with Turkish tabs and overwrite confirmation
     expect(mockEditViewState.onChange).not.toHaveBeenCalled();
     const dialog = await screen.findByRole('dialog');
+    expect(mockToggleNotification).not.toHaveBeenCalled();
     expect(within(dialog).getByRole('tab', { name: /Pano Geçmişi/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('tab', { name: /JSON Aktarımı/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('checkbox', { name: /üzerine yazmayı onayla/i })).toBeInTheDocument();
+  });
+
+  it('opens Paste modal without an error notification when Paste Latest requires choosing between multiple compatible Component Slots', async () => {
+    const user = userEvent.setup();
+
+    const highlightClip: ClipboardItemV1 = {
+      schemaVersion: 1,
+      clipId: 'clip-highlight-latest',
+      copiedAt: '2026-12-03T12:35:00.000Z',
+      strapiMajor: 4,
+      sourceOrigin: window.location.origin,
+      sourceModelUid: 'api::comparison.comparison',
+      sourceSlot: 'primaryHighlights',
+      sourceSlotKind: 'repeatable',
+      sourceLocale: 'en',
+      componentUid: 'elements.highlight',
+      previewLabel: 'Latest Highlight',
+      counts: { nested: 0, media: 0, relations: 0 },
+      data: { label: 'Latest Highlight', metric: 42 },
+      externalRefs: [],
+    };
+    window.localStorage.setItem(
+      'strapi-plugin-component-copier:history:v1',
+      JSON.stringify([highlightClip]),
+    );
+
+    setupEditViewContext({
+      customContentType: {
+        uid: 'api::comparison.comparison',
+        mainField: 'title',
+        attributes: {
+          title: { type: 'string' },
+          primaryHighlights: {
+            type: 'component',
+            component: 'elements.highlight',
+            repeatable: true,
+            max: 3,
+          },
+          secondaryHighlights: {
+            type: 'component',
+            component: 'elements.highlight',
+            repeatable: true,
+            max: 5,
+          },
+        },
+      },
+      modifiedData: {
+        id: 71,
+        title: 'Comparison',
+        primaryHighlights: [],
+        secondaryHighlights: [],
+      },
+    });
+
+    renderPanel('en');
+
+    await user.click(screen.getByRole('button', { name: /Paste Latest/i }));
+
+    expect(mockEditViewState.onChange).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog');
+    expect(mockToggleNotification).not.toHaveBeenCalled();
+    expect(within(dialog).getByLabelText(/Target Component Slot/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Paste Component$/i })).toBeDisabled();
   });
 
   it('makes zero HTTP calls on Edit View load, lazily loads GET /component-copier/config once on user interaction, enforces custom maxHistoryItems for JSON Import & Copy, and maintains Glossary-compliant en/tr translation parity', async () => {

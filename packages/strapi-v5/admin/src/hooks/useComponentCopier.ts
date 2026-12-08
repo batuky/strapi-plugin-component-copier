@@ -6,6 +6,7 @@ import {
   DEFAULT_MAX_HISTORY_ITEMS,
   getComponentSlots,
   isSameOrigin,
+  shouldFallbackToPasteModal,
   type ClipboardItemV1,
   type CopierController,
   type CopierControllerState,
@@ -342,7 +343,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
 
   const selectedSlotCompatibility: SlotCompatibilityResult | null = React.useMemo(() => {
     if (!state.selectedTargetSlot) {
-      return compatibleSlots[0] ?? null;
+      return null;
     }
     return compatibleSlots.find((s) => s.slotName === state.selectedTargetSlot) ?? null;
   }, [compatibleSlots, state.selectedTargetSlot]);
@@ -475,8 +476,9 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   const pasteLatest = React.useCallback(async (): Promise<PasteOutcome> => {
     ensureConfigLoaded();
     const outcome = await controller.pasteLatest();
-    if (!outcome.ok && (outcome.reason === 'TARGET_SLOT_REQUIRED' || outcome.reason === 'OVERWRITE_CONFIRMATION_REQUIRED')) {
-      controller.openPasteModal();
+    if (shouldFallbackToPasteModal(outcome)) {
+      controller.openPasteModal(controller.getState().history[0]?.clipId);
+      return outcome;
     }
     notifyPasteOutcome(outcome);
     return outcome;
