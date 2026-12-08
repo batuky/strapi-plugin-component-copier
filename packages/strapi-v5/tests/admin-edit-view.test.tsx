@@ -876,6 +876,94 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
     });
   });
 
+  it('opens Paste modal with latest clip selected and zero error notifications when Paste Latest requires overwrite confirmation or target Component Slot choice', async () => {
+    const user = userEvent.setup();
+
+    // 1. Overwrite confirmation required -> opens Paste modal with latest clip selected and no error notification
+    const { onChangeSpy } = setupEditViewState({
+      values: {
+        title: 'Landing',
+        locale: 'en',
+        metadata: { id: 10, metaTitle: 'Existing SEO' },
+        highlights: [],
+        secondaryHighlights: [],
+        sections: [],
+      },
+    });
+
+    const latestSeoClip = makeClip({
+      clipId: 'clip-seo-latest',
+      copiedAt: '2026-12-03T12:10:00.000Z',
+      sourceSlot: 'metadata',
+      sourceSlotKind: 'single',
+      componentUid: 'meta.seo',
+      previewLabel: 'Latest SEO Title',
+      data: { metaTitle: 'Latest SEO Title' },
+    });
+    const olderSeoClip = makeClip({
+      ...latestSeoClip,
+      clipId: 'clip-seo-older',
+      copiedAt: '2026-12-03T11:00:00.000Z',
+      previewLabel: 'Older SEO Title',
+      data: { metaTitle: 'Older SEO Title' },
+    });
+    seedHistory([latestSeoClip, olderSeoClip]);
+
+    renderPanel({ documentId: 'page-doc-1' });
+
+    // Select the older clip in the modal, close it, then trigger Paste Latest
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const initialDialog = await screen.findByRole('dialog');
+    await user.click(within(initialDialog).getByText('Older SEO Title'));
+    await user.click(within(initialDialog).getByRole('button', { name: /^Close$/i }));
+
+    await user.click(screen.getByRole('button', { name: /Paste Latest/i }));
+
+    const overwriteDialog = await screen.findByRole('dialog');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+    expect(mockToggleNotification).not.toHaveBeenCalled();
+    expect(within(overwriteDialog).getByRole('checkbox', { name: /Confirm overwrite/i })).toBeInTheDocument();
+    expect(within(overwriteDialog).getByRole('button', { name: /Paste into Form/i })).toBeDisabled();
+    // Should open with the latest clip selected, not the previously selected older clip
+    expect(
+      within(overwriteDialog).getByRole('button', { name: /Latest SEO Title/i }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // 2. Multiple compatible Component Slots -> opens Paste modal with slot selector and no error notification
+    cleanup();
+    vi.clearAllMocks();
+    const { addFieldRowSpy } = setupEditViewState({
+      values: {
+        title: 'Landing',
+        locale: 'en',
+        metadata: null,
+        highlights: [],
+        secondaryHighlights: [],
+        sections: [],
+      },
+    });
+
+    const highlightClip = makeClip({
+      clipId: 'clip-highlight-latest',
+      copiedAt: '2026-12-03T12:20:00.000Z',
+      sourceSlot: 'highlights',
+      sourceSlotKind: 'repeatable',
+      componentUid: 'elements.highlight',
+      previewLabel: 'Latest Highlight',
+      data: { title: 'Latest Highlight', description: 'Desc', order: 1, cta: null },
+    });
+    seedHistory([highlightClip]);
+
+    renderPanel({ documentId: 'page-doc-1' });
+    await user.click(screen.getByRole('button', { name: /Paste Latest/i }));
+
+    const slotDialog = await screen.findByRole('dialog');
+    expect(addFieldRowSpy).not.toHaveBeenCalled();
+    expect(mockToggleNotification).not.toHaveBeenCalled();
+    expect(within(slotDialog).getByRole('combobox', { name: /Target Component Slot/i })).toBeInTheDocument();
+    expect(within(slotDialog).getByRole('button', { name: /Paste into Form/i })).toBeDisabled();
+  });
+
   it('makes zero HTTP calls on Edit View load, lazily loads GET /component-copier/config once on user interaction, enforces custom maxHistoryItems for JSON Import & Copy, and maintains Glossary-compliant en/tr translation parity', async () => {
     // 1. Glossary compliance & 100% en/tr key parity
     expect(Object.keys(trTranslations).sort()).toEqual(Object.keys(enTranslations).sort());

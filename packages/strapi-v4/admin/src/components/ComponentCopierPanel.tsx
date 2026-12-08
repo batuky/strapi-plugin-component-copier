@@ -111,19 +111,7 @@ export const ComponentCopierPanel: React.FC = () => {
             startIcon={<Download />}
             loading={copier.state.busy === 'resolving' || copier.state.busy === 'pasting'}
             disabled={copier.state.busy !== 'idle'}
-            onClick={() => {
-              const latestId = copier.latestClip?.clipId;
-              void copier.pasteLatest().then((outcome) => {
-                if (
-                  !outcome.ok &&
-                  latestId &&
-                  (outcome.reason === 'OVERWRITE_CONFIRMATION_REQUIRED' ||
-                    outcome.reason === 'TARGET_SLOT_REQUIRED')
-                ) {
-                  copier.openPasteModal(latestId);
-                }
-              });
-            }}
+            onClick={() => void copier.pasteLatest()}
           >
             {formatMessage({
               id: getTrad('panel.pasteLatestButton'),

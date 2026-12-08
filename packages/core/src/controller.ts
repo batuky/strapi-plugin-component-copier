@@ -151,6 +151,18 @@ export type PasteOutcome =
   | { ok: true; payload: PreparedPastePayload }
   | { ok: false; reason: PasteFailureReason; error: string };
 
+/**
+ * Returns true when a failed Paste Latest attempt can be resolved in the Paste
+ * modal (choosing among compatible Component Slots or confirming overwrite).
+ */
+export function shouldFallbackToPasteModal(outcome: PasteOutcome): boolean {
+  return (
+    !outcome.ok &&
+    (outcome.reason === 'TARGET_SLOT_REQUIRED' ||
+      outcome.reason === 'OVERWRITE_CONFIRMATION_REQUIRED')
+  );
+}
+
 export interface PasteOverrides {
   clipId?: string;
   slotName?: string;
@@ -264,7 +276,7 @@ export function createCopierController(options: CopierControllerOptions): Copier
   }
 
   function failPaste(reason: PasteFailureReason, error: string): PasteOutcome {
-    emit({ busy: 'idle', lastError: error });
+    emit({ busy: 'idle', lastError: error, history: historyStore.list() });
     return { ok: false, reason, error };
   }
 

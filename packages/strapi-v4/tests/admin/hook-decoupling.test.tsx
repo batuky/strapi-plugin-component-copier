@@ -44,6 +44,11 @@ function CustomDrawerShellHarness() {
     <div>
       <span data-testid="can-copy">{String(copier.copyAvailability.canCopy)}</span>
       <span data-testid="block-count">{copier.dynamicZoneBlocks.length}</span>
+      <span data-testid="modal-state">{copier.state.modal}</span>
+      <span data-testid="selected-clip">{copier.state.selectedClipId ?? ''}</span>
+      <button type="button" onClick={() => copier.selectClip('clip-older')}>
+        Select Older Clip
+      </button>
       <button type="button" onClick={() => void copier.pasteLatest()}>
         Headless Paste Latest
       </button>
@@ -130,5 +135,77 @@ describe('Strapi v4 Admin Seam 3 — Decoupled useComponentCopier hook', () => {
     expect(changeEvent.target.value[1]!['__temp_key__']).toBe(11);
     expect(changeEvent.target.value[1]!['configJson']).toBe(JSON.stringify({ ok: true }, null, 2));
     expect(changeEvent.target.value[1]!['publishTime']).toBe('14:05:00');
+  });
+
+  it('opens the Paste modal with the latest clip selected and zero notifications on headless pasteLatest fallback', async () => {
+    const user = userEvent.setup();
+    const fixtures = createV4SchemaFixtures();
+    const pageSchema = fixtures.contentTypes['api::page.page']!;
+    const layout = {
+      uid: pageSchema.uid,
+      attributes: pageSchema.attributes,
+      options: pageSchema.options,
+      pluginOptions: pageSchema.pluginOptions,
+    };
+
+    mockEditViewState.slug = 'api::page.page';
+    mockEditViewState.layout = layout;
+    mockEditViewState.allLayoutData = {
+      contentType: layout,
+      components: fixtures.components as unknown as Record<string, Record<string, unknown>>,
+    };
+    mockEditViewState.isCreatingEntry = false;
+    mockEditViewState.modifiedData = {
+      id: 8,
+      metadata: { id: 55, metaTitle: 'Existing Meta' },
+      contentSections: [],
+    };
+    mockEditViewState.initialData = structuredClone(mockEditViewState.modifiedData);
+    mockEditViewState.onChange = vi.fn();
+
+    const latestMetaClip: ClipboardItemV1 = {
+      schemaVersion: 1,
+      clipId: 'clip-latest-meta',
+      copiedAt: '2026-12-03T12:05:00.000Z',
+      strapiMajor: 4,
+      sourceOrigin: window.location.origin,
+      sourceModelUid: 'api::page.page',
+      sourceSlot: 'metadata',
+      sourceSlotKind: 'single',
+      sourceLocale: 'en',
+      componentUid: 'meta.metadata',
+      previewLabel: 'Latest Meta',
+      counts: { nested: 0, media: 0, relations: 0 },
+      data: { metaTitle: 'Latest Meta' },
+      externalRefs: [],
+    };
+    const olderClip: ClipboardItemV1 = {
+      ...latestMetaClip,
+      clipId: 'clip-older',
+      copiedAt: '2026-12-03T11:00:00.000Z',
+      previewLabel: 'Older Meta',
+    };
+    window.localStorage.setItem(
+      'strapi-plugin-component-copier:history:v1',
+      JSON.stringify([latestMetaClip, olderClip]),
+    );
+
+    render(
+      <IntlProvider locale="en" messages={{}}>
+        <CustomDrawerShellHarness />
+      </IntlProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Select Older Clip' }));
+    expect(screen.getByTestId('selected-clip')).toHaveTextContent('clip-older');
+
+    await user.click(screen.getByRole('button', { name: 'Headless Paste Latest' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('modal-state')).toHaveTextContent('paste');
+    });
+    expect(screen.getByTestId('selected-clip')).toHaveTextContent('clip-latest-meta');
+    expect(mockEditViewState.onChange).not.toHaveBeenCalled();
+    expect(mockToggleNotification).not.toHaveBeenCalled();
   });
 });

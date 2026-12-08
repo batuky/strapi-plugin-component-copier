@@ -15,6 +15,7 @@ import {
   getComponentSlots,
   isPlainObject,
   reconcileSchemaDrift,
+  shouldFallbackToPasteModal,
   summarizeComponentForPicker,
   type ClipboardItemV1,
   type CopierController,
@@ -677,8 +678,12 @@ export function useComponentCopier(
 
   const pasteLatest = useCallback(async (): Promise<PasteOutcome> => {
     ensureConfigLoaded();
-    const latest = controller.getState().history[0];
     const outcome = await controller.pasteLatest();
+    const latest = controller.getState().history[0];
+    if (shouldFallbackToPasteModal(outcome)) {
+      controller.openPasteModal(latest?.clipId);
+      return outcome;
+    }
     return handlePasteResult(outcome, latest?.previewLabel);
   }, [controller, ensureConfigLoaded, handlePasteResult]);
 
