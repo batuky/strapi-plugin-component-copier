@@ -18,6 +18,7 @@ interface FakeStrapiOptions {
   sanitizedQueryRead?: (query: Doc) => Doc;
   pluginConfig?: Record<string, unknown>;
   contentTypes?: Record<string, unknown>;
+  componentConfigurations?: Record<string, Doc>;
 }
 
 /** Content types as Strapi v5 exposes them: the homepage is a single type. */
@@ -35,6 +36,7 @@ function createFakeStrapi(options: FakeStrapiOptions = {}) {
     sanitizedQueryRead = (query) => query,
     pluginConfig = {},
     contentTypes = CONTENT_TYPES,
+    componentConfigurations = {},
   } = options;
 
   const findOneCalls: Array<{ uid: string; params: Doc }> = [];
@@ -71,6 +73,14 @@ function createFakeStrapi(options: FakeStrapiOptions = {}) {
               },
               sanitizeOutput: async (entity: Doc) => entity,
             }),
+          };
+        }
+        if (name === 'content-manager' && serviceName === 'components') {
+          return {
+            findConfiguration: async (component: { uid: string }) => {
+              const cfg = componentConfigurations[component.uid];
+              return cfg ? structuredClone(cfg) : { uid: component.uid, metadatas: {} };
+            },
           };
         }
         if (name === 'component-copier' && serviceName === 'copier') {
@@ -419,5 +429,55 @@ describe('Strapi v5 copy endpoint (port contract + smoke)', () => {
     await ctrl.config(cfgCtx);
     expect(cfgCtx.status).toBe(200);
     expect(cfgCtx.body).toEqual({ maxHistoryItems: 4 });
+  });
+
+  it('reads configured Main Field from Content Manager component configuration on Copy', async () => {
+    const fake = createFakeStrapi({
+      componentConfigurations: {
+        'sections.hero': {
+          uid: 'sections.hero',
+          metadatas: {
+            featuredArticles: { edit: { mainField: 'slug' } },
+          },
+        },
+      },
+      documents: {
+        'api::page.page': [
+          {
+            ...heroPage,
+            sections: [
+              {
+                id: 1,
+                __component: 'sections.hero',
+                heading: 'Hero',
+                featuredArticles: [
+                  {
+                    id: 10,
+                    documentId: 'art-1',
+                    title: 'Article Title',
+                    slug: 'article-slug',
+                    locale: 'en',
+                    publishedAt: null,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const ctx = createFakeCtx(dzCopyBody({ componentUid: 'sections.hero' }));
+
+    await controllerFor(fake).copy(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(itemOf(ctx).externalRefs).toContainEqual(
+      expect.objectContaining({
+        kind: 'relation',
+        path: 'featuredArticles',
+        mainFieldName: 'slug',
+        items: [expect.objectContaining({ documentId: 'art-1', mainField: 'article-slug' })],
+      }),
+    );
   });
 });

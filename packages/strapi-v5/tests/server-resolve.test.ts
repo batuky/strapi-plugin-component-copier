@@ -16,6 +16,7 @@ interface FakeResolveStrapiOptions {
   canReadModel?: boolean | ((modelUid: string) => boolean);
   canReadEntity?: (modelUid: string, entity: Record<string, unknown>) => boolean;
   sanitizeOutput?: (modelUid: string, entity: Record<string, unknown>) => Record<string, unknown>;
+  componentConfigurations?: Record<string, Record<string, unknown>>;
 }
 
 function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
@@ -25,6 +26,7 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
     canReadModel = true,
     canReadEntity = () => true,
     sanitizeOutput = (_uid, entity) => entity,
+    componentConfigurations = {},
   } = options;
 
   const docFindManyCalls: Array<{ uid: string; params: Record<string, unknown> }> = [];
@@ -79,6 +81,14 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
           service: (serviceName: string) => {
             if (serviceName === 'permission-checker') {
               return { create: permissionCheckerFactory };
+            }
+            if (serviceName === 'components') {
+              return {
+                findConfiguration: async (component: { uid: string }) => {
+                  const cfg = componentConfigurations[component.uid];
+                  return cfg ? structuredClone(cfg) : { uid: component.uid, metadatas: {} };
+                },
+              };
             }
             throw new Error(`Unexpected CM service: ${serviceName}`);
           },
@@ -535,8 +545,61 @@ describe('Strapi v5 server adapter — POST /component-copier/resolve (smoke)', 
         },
       ],
       warnings: [],
-      targetMainFields: { 'api::category.category': 'name' },
     });
     expect(fake.docFindManyCalls[0]?.params['locale']).toBeUndefined();
+  });
+
+  it('implements mainFieldFor from Content Manager component configuration and selects that field in findRelationTargets', async () => {
+    const fake = createFakeStrapi({
+      componentConfigurations: {
+        'sections.hero': {
+          uid: 'sections.hero',
+          metadatas: {
+            featuredArticles: { edit: { mainField: 'slug' } },
+          },
+        },
+      },
+      documents: {
+        'api::article.article': [
+          {
+            id: 10,
+            documentId: 'art-1',
+            title: 'Article Title',
+            slug: 'article-slug',
+            locale: 'en',
+            status: 'draft',
+            publishedAt: null,
+          },
+        ],
+      },
+    });
+    const port = createV5ResolvePort(fake.strapi as never, { userAbility: USER_ABILITY });
+
+    expect(await port.mainFieldFor?.('sections.hero', 'featuredArticles')).toBe('slug');
+    expect(await port.mainFieldFor?.('sections.hero', 'unconfigured')).toBeUndefined();
+
+    const lookup = await port.findRelationTargets(
+      queryFor({
+        targetUid: 'api::article.article',
+        mainFieldName: 'slug',
+        documentIds: ['art-1'],
+        status: 'draft',
+      }),
+    );
+
+    expect(fake.docFindManyCalls[0]?.params['fields']).toEqual([
+      'id',
+      'documentId',
+      'slug',
+      'publishedAt',
+      'locale',
+    ]);
+    expect(lookup.found['art-1']).toEqual({
+      id: 10,
+      documentId: 'art-1',
+      mainField: 'article-slug',
+      publishedAt: null,
+      locale: 'en',
+    });
   });
 });

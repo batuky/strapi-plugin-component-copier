@@ -10,16 +10,17 @@ import {
   type ReferenceResolutionResult,
   type RelationTargetRefItem,
   type ResolvePort,
-  type SchemaRegistry,
 } from '@strapi-plugin-component-copier/core';
 import {
   normalizeRegistryFromStrapi,
   type StrapiPermissionChecker,
   type StrapiV5Runtime,
 } from '../types';
+import { createV5MainFieldLookup } from './main-field';
 
 export interface ResolveExternalReferencesParams {
   targetModelUid: string;
+  componentUid?: string;
   sourceLocale: string | null;
   targetLocale: string | null;
   targetStatus?: DocumentStatus;
@@ -27,15 +28,7 @@ export interface ResolveExternalReferencesParams {
   userAbility: unknown;
 }
 
-/**
- * Core's result, plus the per-target Main Field map the admin still reads to label relations.
- * Core behaviour does not depend on it; it goes away with the v5 Main Field ticket.
- */
-export type ResolveExternalReferencesResult =
-  | (Extract<ReferenceResolutionResult, { ok: true }> & {
-      targetMainFields: Record<string, string>;
-    })
-  | Extract<ReferenceResolutionResult, { ok: false }>;
+export type ResolveExternalReferencesResult = ReferenceResolutionResult;
 
 interface PermissionCheckerService {
   create: (params: { userAbility: unknown; model: string }) => StrapiPermissionChecker;
@@ -108,6 +101,8 @@ function toRelationTargetRefItem(
     doc['slug'];
   if (typeof rawMain === 'string' && rawMain.length > 0) {
     item.mainField = rawMain;
+  } else if (typeof rawMain === 'number' && Number.isFinite(rawMain)) {
+    item.mainField = String(rawMain);
   }
 
   if (doc['publishedAt'] !== undefined) {
@@ -146,6 +141,7 @@ export function createV5ResolvePort(
 
   return {
     registry,
+    mainFieldFor: createV5MainFieldLookup(strapi),
 
     async findMediaAssets(ids) {
       if (!strapi.db?.query || !canReadMediaAssets(permissionCheckerService, userAbility)) {
@@ -165,7 +161,16 @@ export function createV5ResolvePort(
       return assets;
     },
 
-    async findRelationTargets({ targetUid, ids, documentIds, localized, sourceLocale, targetLocale, status }) {
+    async findRelationTargets({
+      targetUid,
+      mainFieldName: requestedMainField,
+      ids,
+      documentIds,
+      localized,
+      sourceLocale,
+      targetLocale,
+      status,
+    }) {
       const found: Record<string, RelationTargetRefItem> = {};
       const missingLocalization: string[] = [];
       const targetSchema = registry.contentTypes[targetUid];
@@ -188,7 +193,7 @@ export function createV5ResolvePort(
       const lookupStatus = hasDraftAndPublish ? (status ?? 'draft') : undefined;
       // Without Locale Resolution, a target is looked up in the locale it was recorded in.
       const lookupLocale = localized ? (targetLocale ?? sourceLocale ?? undefined) : undefined;
-      const mainFieldName = resolveMainField(targetSchema);
+      const mainFieldName = requestedMainField ?? resolveMainField(targetSchema);
 
       const permissionQuery = await checker.sanitizedQuery.read({
         filters: useDocumentIds ? { documentId: { $in: documentIds } } : { id: { $in: ids } },
@@ -249,43 +254,28 @@ export function createV5ResolvePort(
   };
 }
 
-function targetMainFieldsFor(
-  registry: SchemaRegistry,
-  externalRefs: ExternalRef[],
-): Record<string, string> {
-  const mainFields: Record<string, string> = {};
-  for (const ref of externalRefs) {
-    if (ref.kind !== 'relation' || ref.targetUid in mainFields) {
-      continue;
-    }
-    const schema = registry.contentTypes[ref.targetUid];
-    const mainField = schema ? resolveMainField(schema) : undefined;
-    if (mainField) {
-      mainFields[ref.targetUid] = mainField;
-    }
-  }
-  return mainFields;
-}
-
 export async function resolveExternalReferences(
   strapi: StrapiV5Runtime,
   params: ResolveExternalReferencesParams,
 ): Promise<ResolveExternalReferencesResult> {
-  const { targetModelUid, sourceLocale, targetLocale, targetStatus, externalRefs, userAbility } =
-    params;
-  const port = createV5ResolvePort(strapi, { userAbility });
-  const result = await resolveReferences(
+  const {
+    targetModelUid,
+    componentUid,
+    sourceLocale,
+    targetLocale,
+    targetStatus,
+    externalRefs,
+    userAbility,
+  } = params;
+  return resolveReferences(
     {
       targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
       sourceLocale,
       targetLocale,
       externalRefs,
       ...(targetStatus !== undefined ? { status: targetStatus } : {}),
     },
-    port,
+    createV5ResolvePort(strapi, { userAbility }),
   );
-  if (!result.ok) {
-    return result;
-  }
-  return { ...result, targetMainFields: targetMainFieldsFor(port.registry, externalRefs) };
 }

@@ -241,6 +241,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::article.article',
       relationType: 'oneToOne',
       isLocalizedTarget: true,
+      mainFieldName: 'title',
       items: [
         {
           id: 11,
@@ -257,6 +258,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::article.article',
       relationType: 'oneToMany',
       isLocalizedTarget: true,
+      mainFieldName: 'title',
       items: [
         {
           id: 12,
@@ -280,6 +282,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::category.category',
       relationType: 'manyToOne',
       isLocalizedTarget: false,
+      mainFieldName: 'name',
       items: [{ id: 21, documentId: 'cat-tech', mainField: 'Technology' }],
     },
     {
@@ -288,6 +291,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::category.category',
       relationType: 'manyToMany',
       isLocalizedTarget: false,
+      mainFieldName: 'name',
       items: [
         { id: 21, documentId: 'cat-tech', mainField: 'Technology' },
         { id: 22, documentId: 'cat-cloud', mainField: 'Cloud' },
@@ -299,6 +303,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::category.category',
       relationType: 'manyToOne',
       isLocalizedTarget: false,
+      mainFieldName: 'name',
       items: [{ id: 22, documentId: 'cat-cloud', mainField: 'Cloud' }],
     },
     {
@@ -324,6 +329,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::article.article',
       relationType: 'oneToOne',
       isLocalizedTarget: true,
+      mainFieldName: 'title',
       items: [
         {
           id: 11,
@@ -340,6 +346,7 @@ function makeShowcaseClip(overrides: Partial<ClipboardItemV1> = {}): ClipboardIt
       targetUid: 'api::author.author',
       relationType: 'manyToMany',
       isLocalizedTarget: true,
+      mainFieldName: 'fullName',
       items: [
         {
           id: 31,
@@ -415,11 +422,6 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       data: {
         resolvedRefs: clip.externalRefs,
         warnings: [],
-        targetMainFields: {
-          'api::article.article': 'title',
-          'api::category.category': 'name',
-          'api::author.author': 'fullName',
-        },
       },
     });
 
@@ -436,6 +438,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(mockPost).toHaveBeenCalledWith('/component-copier/resolve', {
       targetModelUid: 'api::page.page',
+      componentUid: 'sections.showcase',
       sourceLocale: 'en',
       targetLocale: 'en',
       targetStatus: 'draft',
@@ -596,6 +599,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
             targetUid: 'api::article.article',
             relationType: 'oneToMany',
             isLocalizedTarget: true,
+            mainFieldName: 'title',
             items: [
               {
                 id: 512,
@@ -612,6 +616,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
             targetUid: 'api::category.category',
             relationType: 'manyToOne',
             isLocalizedTarget: false,
+            mainFieldName: 'name',
             items: [{ id: 21, documentId: 'cat-tech', mainField: 'Technology' }],
           },
         ],
@@ -637,10 +642,6 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
             count: 1,
           },
         ],
-        targetMainFields: {
-          'api::article.article': 'title',
-          'api::category.category': 'name',
-        },
       },
     });
 
@@ -659,6 +660,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
 
     expect(mockPost).toHaveBeenCalledWith('/component-copier/resolve', {
       targetModelUid: 'api::page.page',
+      componentUid: 'sections.showcase',
       sourceLocale: 'en',
       targetLocale: 'tr',
       targetStatus: 'published',

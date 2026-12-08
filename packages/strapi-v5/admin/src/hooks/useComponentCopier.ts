@@ -135,8 +135,6 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     return null;
   }, [getValues, panelProps.document, schemaData.targetSchema]);
 
-  const resolvedMainFieldsRef = React.useRef<Record<string, string>>({});
-
   const contextRef = React.useRef<{
     getEntryContext: () => CopierEntryContext;
     documentId: string | undefined;
@@ -215,6 +213,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
         async resolveReferences(request) {
           const response = await contextRef.current.post('/component-copier/resolve', {
             targetModelUid: request.targetModelUid,
+            ...(request.componentUid !== undefined ? { componentUid: request.componentUid } : {}),
             sourceLocale: request.sourceLocale,
             targetLocale: request.targetLocale,
             ...(request.targetStatus !== undefined ? { targetStatus: request.targetStatus } : {}),
@@ -223,14 +222,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
           const data = response.data as {
             resolvedRefs: ExternalRef[];
             warnings?: CopierControllerState['lastWarnings'];
-            targetMainFields?: Record<string, string>;
           };
-          if (data.targetMainFields) {
-            resolvedMainFieldsRef.current = {
-              ...resolvedMainFieldsRef.current,
-              ...data.targetMainFields,
-            };
-          }
           return {
             resolvedRefs: data.resolvedRefs,
             warnings: data.warnings ?? [],
@@ -238,15 +230,13 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
         },
       },
       formatComponentForForm(params) {
-        const entryCtx = contextRef.current.getEntryContext();
         return formatComponentForV5FormState({
-          registry: entryCtx.registry,
+          registry: params.registry,
           componentUid: params.componentUid,
           slotKind: params.slotKind,
           data: params.data,
           resolvedRefs: params.resolvedRefs,
           currentSlotValue: params.currentSlotValue,
-          targetMainFields: resolvedMainFieldsRef.current,
         });
       },
       onInjectPaste(payload: PreparedPastePayload) {

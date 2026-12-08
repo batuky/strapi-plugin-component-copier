@@ -108,6 +108,14 @@ function parseResolveBody(
     return { ok: false, error: 'Field "targetModelUid" must be a non-empty string.' };
   }
 
+  const componentUid = raw['componentUid'];
+  if (
+    componentUid !== undefined &&
+    (typeof componentUid !== 'string' || componentUid.trim().length === 0)
+  ) {
+    return { ok: false, error: 'Field "componentUid" must be a non-empty string when provided.' };
+  }
+
   const sourceLocale = raw['sourceLocale'];
   if (sourceLocale !== undefined && sourceLocale !== null && typeof sourceLocale !== 'string') {
     return { ok: false, error: 'Field "sourceLocale" must be a string or null.' };
@@ -142,6 +150,7 @@ function parseResolveBody(
     ok: true,
     body: {
       targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
       sourceLocale: (sourceLocale as string | null | undefined) ?? null,
       targetLocale: (targetLocale as string | null | undefined) ?? null,
       ...(targetStatus !== undefined ? { targetStatus: targetStatus as DocumentStatus } : {}),
@@ -283,7 +292,6 @@ const copierController = ({ strapi }: { strapi: StrapiV5Runtime }) => ({
     ctx.body = {
       resolvedRefs: result.resolvedRefs,
       warnings: result.warnings,
-      targetMainFields: result.targetMainFields,
     };
   },
 });

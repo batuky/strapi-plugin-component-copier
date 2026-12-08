@@ -84,6 +84,7 @@ export interface CopyEndpointBody {
 
 export interface ResolveEndpointBody {
   targetModelUid: string;
+  componentUid?: string;
   sourceLocale: string | null;
   targetLocale: string | null;
   targetStatus?: DocumentStatus;

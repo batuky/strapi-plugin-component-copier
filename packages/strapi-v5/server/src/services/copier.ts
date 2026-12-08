@@ -13,6 +13,7 @@ import {
   type StrapiPermissionChecker,
   type StrapiV5Runtime,
 } from '../types';
+import { createV5MainFieldLookup } from './main-field';
 import {
   resolveExternalReferences,
   type ResolveExternalReferencesParams,
@@ -74,6 +75,7 @@ export function createV5CopyPort(
     },
     canReadEntry: (entry) => !permissionChecker.cannot.read(entry),
     sanitizeOutput: (entry) => permissionChecker.sanitizeOutput(entry),
+    mainFieldFor: createV5MainFieldLookup(strapi),
     ...(sourceStatus !== undefined ? { sourceStatus } : {}),
   };
 }

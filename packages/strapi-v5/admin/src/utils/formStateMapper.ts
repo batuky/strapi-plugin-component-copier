@@ -18,7 +18,6 @@ export interface FormatV5ComponentOptions {
   data: Record<string, unknown>;
   resolvedRefs: ExternalRef[];
   currentSlotValue: unknown;
-  targetMainFields?: Record<string, string>;
 }
 
 /**
@@ -49,17 +48,6 @@ export function generateNextV5TempKey(existingList: unknown): string {
   return nextKey;
 }
 
-function resolveMainFieldName(
-  targetUid: string,
-  registry: SchemaRegistry,
-  targetMainFields?: Record<string, string>,
-): string | undefined {
-  if (targetMainFields && typeof targetMainFields[targetUid] === 'string' && targetMainFields[targetUid].length > 0) {
-    return targetMainFields[targetUid];
-  }
-  return resolveMainField(registry.contentTypes[targetUid]);
-}
-
 function sanitizeMediaObjectForV5(item: Record<string, unknown>): Record<string, unknown> {
   const cloned = deepClone(item);
   delete cloned['documentId'];
@@ -86,7 +74,6 @@ function formatMediaForV5(ref: ExternalMediaRef): unknown {
 function formatRelationForV5(
   ref: ExternalRelationRef,
   registry: SchemaRegistry,
-  targetMainFields?: Record<string, string>,
 ): {
   connect: Array<Record<string, unknown>>;
   disconnect: never[];
@@ -97,7 +84,7 @@ function formatRelationForV5(
     return { connect: [], disconnect: [] };
   }
 
-  const mainFieldName = resolveMainFieldName(ref.targetUid, registry, targetMainFields);
+  const mainFieldName = ref.mainFieldName ?? resolveMainField(registry.contentTypes[ref.targetUid]);
   const keys = generateNKeysBetween(null, null, items.length);
   const connect = items.map((item, idx) => {
     const locale = item.locale ?? null;
@@ -197,12 +184,11 @@ function prepareV5ComponentTree(
 export function formatComponentForV5FormState(
   options: FormatV5ComponentOptions,
 ): Record<string, unknown> {
-  const { registry, componentUid, slotKind, data, resolvedRefs, currentSlotValue, targetMainFields } =
-    options;
+  const { registry, componentUid, slotKind, data, resolvedRefs, currentSlotValue } = options;
 
   const withRefs = applyExternalRefsToData(data, resolvedRefs, {
     formatMedia: formatMediaForV5,
-    formatRelation: (ref) => formatRelationForV5(ref, registry, targetMainFields),
+    formatRelation: (ref) => formatRelationForV5(ref, registry),
   });
 
   const prepared = prepareV5ComponentTree(registry, componentUid, withRefs);
