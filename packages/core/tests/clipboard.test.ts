@@ -73,6 +73,37 @@ describe('Clipboard Item JSON validation & Clipboard History store', () => {
     }
   });
 
+  it('accepts relation External References both with and without mainFieldName (schemaVersion: 1 backwards compatibility)', () => {
+    const legacyClip = makeClip(1, {
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredBlogs',
+          targetUid: 'api::blog.blog',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          items: [{ id: 101, mainField: 'Legacy Blog' }],
+        },
+      ],
+    });
+    const withMainFieldName = makeClip(2, {
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredBlogs',
+          targetUid: 'api::blog.blog',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          mainFieldName: 'slug',
+          items: [{ id: 101, mainField: 'legacy-blog' }],
+        },
+      ],
+    });
+
+    expect(parseClipboardItemJson(serializeClipboardItem(legacyClip)).ok).toBe(true);
+    expect(parseClipboardItemJson(serializeClipboardItem(withMainFieldName)).ok).toBe(true);
+  });
+
   it('rejects malformed JSON and invalid ClipboardItemV1 payloads with clear validation errors', () => {
     const badSyntax = parseClipboardItemJson('{not valid json');
     expect(badSyntax.ok).toBe(false);

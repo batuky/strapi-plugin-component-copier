@@ -327,5 +327,44 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
       expect(params['fields']).toEqual(['id', 'title', 'publishedAt', 'locale']);
       expect(params['populate']).toEqual({ localizations: { fields: ['id', 'title', 'publishedAt', 'locale'] } });
     });
+
+    it('reads configured Main Field from Content Manager component configuration and selects that field in findRelationTargets', async () => {
+      const { runtime, port } = portFor({
+        componentConfigurations: {
+          'sections.hero': {
+            uid: 'sections.hero',
+            metadatas: {
+              featuredBlogs: { edit: { mainField: 'slug' } },
+            },
+          },
+        },
+        entries: {
+          'api::blog.blog': {
+            101: { id: 101, title: 'Blog Title', slug: 'blog-slug', locale: 'en', publishedAt: null },
+          },
+        },
+      });
+
+      expect(await port.mainFieldFor?.('sections.hero', 'featuredBlogs')).toBe('slug');
+      expect(await port.mainFieldFor?.('sections.hero', 'unknownField')).toBeUndefined();
+
+      const lookup = await port.findRelationTargets({
+        targetUid: 'api::blog.blog',
+        mainFieldName: 'slug',
+        ids: [101],
+        documentIds: [],
+        localized: true,
+        sourceLocale: 'en',
+        targetLocale: null,
+      });
+
+      expect(runtime.findManyCalls[0]!.params['fields']).toEqual(['id', 'slug', 'publishedAt', 'locale']);
+      expect(lookup.found['101']).toEqual({
+        id: 101,
+        mainField: 'blog-slug',
+        publishedAt: null,
+        locale: 'en',
+      });
+    });
   });
 });

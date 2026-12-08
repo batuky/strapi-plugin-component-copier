@@ -25,7 +25,9 @@ export interface OriginGuardResult {
 }
 
 export interface RelationResolutionBatch {
+  batchKey: string;
   targetUid: string;
+  mainFieldName?: string;
   isLocalizedTarget: boolean;
   requiresLocaleResolution: boolean;
   sourceLocale: string | null;
@@ -33,6 +35,10 @@ export interface RelationResolutionBatch {
   targetStatus?: DocumentStatus;
   ids: number[];
   documentIds: string[];
+}
+
+export function relationBatchKey(targetUid: string, mainFieldName?: string): string {
+  return mainFieldName ? `${targetUid}::${mainFieldName}` : targetUid;
 }
 
 export interface ResolutionPlan {
@@ -176,7 +182,9 @@ export function planExternalReferenceResolution(
   const batchMap = new Map<
     string,
     {
+      batchKey: string;
       targetUid: string;
+      mainFieldName?: string;
       isLocalizedTarget: boolean;
       requiresLocaleResolution: boolean;
       ids: Set<number>;
@@ -192,10 +200,13 @@ export function planExternalReferenceResolution(
       continue;
     }
 
-    let batch = batchMap.get(ref.targetUid);
+    const batchKey = relationBatchKey(ref.targetUid, ref.mainFieldName);
+    let batch = batchMap.get(batchKey);
     if (!batch) {
       batch = {
+        batchKey,
         targetUid: ref.targetUid,
+        ...(ref.mainFieldName ? { mainFieldName: ref.mainFieldName } : {}),
         isLocalizedTarget: ref.isLocalizedTarget,
         requiresLocaleResolution: appliesLocaleResolution(
           ref.isLocalizedTarget,
@@ -205,7 +216,7 @@ export function planExternalReferenceResolution(
         ids: new Set<number>(),
         documentIds: new Set<string>(),
       };
-      batchMap.set(ref.targetUid, batch);
+      batchMap.set(batchKey, batch);
     } else if (ref.isLocalizedTarget) {
       batch.isLocalizedTarget = true;
       batch.requiresLocaleResolution = appliesLocaleResolution(true, sourceLocale, targetLocale);
@@ -224,7 +235,9 @@ export function planExternalReferenceResolution(
   const relationBatches: RelationResolutionBatch[] = [];
   for (const batch of batchMap.values()) {
     relationBatches.push({
+      batchKey: batch.batchKey,
       targetUid: batch.targetUid,
+      ...(batch.mainFieldName ? { mainFieldName: batch.mainFieldName } : {}),
       isLocalizedTarget: batch.isLocalizedTarget,
       requiresLocaleResolution: batch.requiresLocaleResolution,
       sourceLocale,
@@ -311,7 +324,9 @@ export function reconcileResolvedReferences(
     }
 
     // ref.kind === 'relation'
-    const targetMap = resolution.relationsByTarget[ref.targetUid] ?? {};
+    const batchKey = relationBatchKey(ref.targetUid, ref.mainFieldName);
+    const targetMap =
+      resolution.relationsByTarget[batchKey] ?? resolution.relationsByTarget[ref.targetUid] ?? {};
     const keptItems: RelationTargetRefItem[] = [];
     let missingLocaleInField = 0;
     let missingDeletedInField = 0;
@@ -330,7 +345,8 @@ export function reconcileResolvedReferences(
         keptItems.push(deepClone(resolved));
       } else if (
         appliesLocaleResolution(ref.isLocalizedTarget, sourceLocale, targetLocale) &&
-        hasMissingLocalizationKey(resolution.missingLocalizationKeys, ref.targetUid, keys)
+        (hasMissingLocalizationKey(resolution.missingLocalizationKeys, batchKey, keys) ||
+          hasMissingLocalizationKey(resolution.missingLocalizationKeys, ref.targetUid, keys))
       ) {
         missingLocaleInField += 1;
         missingLocalizationCount += 1;
@@ -367,6 +383,7 @@ export function reconcileResolvedReferences(
         targetUid: ref.targetUid,
         relationType: ref.relationType,
         isLocalizedTarget: ref.isLocalizedTarget,
+        ...(ref.mainFieldName ? { mainFieldName: ref.mainFieldName } : {}),
         items: keptItems,
       });
     }

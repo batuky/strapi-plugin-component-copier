@@ -35,6 +35,12 @@ export interface SanitizeComponentOptions {
   maxDepth?: number;
   clipId?: string;
   copiedAt?: string;
+  /** Optional resolver returning the Main Field name for a relation attribute within a component. */
+  resolveRelationMainField?: (
+    componentUid: string,
+    attrName: string,
+    targetUid: string,
+  ) => string | undefined;
 }
 
 export interface SanitizeComponentResult {
@@ -152,6 +158,8 @@ function extractRelationTargetItem(
     raw['label'];
   if (typeof mainValue === 'string' && mainValue.length > 0) {
     item.mainField = mainValue;
+  } else if (typeof mainValue === 'number' && Number.isFinite(mainValue)) {
+    item.mainField = String(mainValue);
   }
 
   if (raw['publishedAt'] !== undefined) {
@@ -228,6 +236,11 @@ interface WalkContext {
     media: number;
     relations: number;
   };
+  resolveRelationMainField?: (
+    componentUid: string,
+    attrName: string,
+    targetUid: string,
+  ) => string | undefined;
 }
 
 function joinPath(prefix: string, segment: string): string {
@@ -313,7 +326,9 @@ function sanitizeComponentTree(
       }
 
       const targetSchema = ctx.registry.contentTypes[attr.target];
-      const mainFieldName = resolveMainField(targetSchema);
+      const mainFieldName =
+        ctx.resolveRelationMainField?.(componentUid, attrName, attr.target) ??
+        resolveMainField(targetSchema);
       const isLocalizedTarget = targetSchema?.pluginOptions?.i18n?.localized === true;
       const rawItems = unwrapRawList(rawVal);
       const items: RelationTargetRefItem[] = [];
@@ -332,6 +347,7 @@ function sanitizeComponentTree(
           targetUid: attr.target,
           relationType,
           isLocalizedTarget,
+          ...(mainFieldName ? { mainFieldName } : {}),
           items,
         };
         ctx.externalRefs.push(ref);
@@ -432,6 +448,7 @@ export function sanitizeComponentSnapshot(
     maxDepth = DEFAULT_MAX_DEPTH,
     clipId = generateClipId(),
     copiedAt = new Date().toISOString(),
+    resolveRelationMainField,
   } = options;
 
   const ctx: WalkContext = {
@@ -444,6 +461,7 @@ export function sanitizeComponentSnapshot(
       media: 0,
       relations: 0,
     },
+    ...(resolveRelationMainField ? { resolveRelationMainField } : {}),
   };
 
   const data = sanitizeComponentTree(ctx, componentUid, rawComponent, 0, new Set<string>(), '');

@@ -340,4 +340,48 @@ describe('Strapi v4 copy endpoint (port contract + smoke)', () => {
     expect(body.item.componentUid).toBe('meta.metadata');
     expect(body.item.data['metaTitle']).toBe('Anasayfa');
   });
+
+  it('reads configured Main Field from Content Manager component configuration on Copy', async () => {
+    const runtime = createFakeStrapiV4Runtime({
+      componentConfigurations: {
+        'sections.hero': {
+          uid: 'sections.hero',
+          metadatas: {
+            featuredBlogs: { edit: { mainField: 'slug' } },
+          },
+        },
+      },
+      entries: {
+        'api::page.page': {
+          10: {
+            id: 10,
+            locale: 'en',
+            contentSections: [
+              {
+                id: 1,
+                __component: 'sections.hero',
+                heading: 'Hero',
+                featuredBlogs: [{ id: 101, title: 'Blog Title', slug: 'blog-slug', locale: 'en' }],
+              },
+            ],
+          },
+        },
+      },
+    });
+    const ctrl = mountController(runtime);
+    const ctx = createFakeKoaContext(dzCopyBody({ componentUid: 'sections.hero' }));
+
+    await ctrl.copy(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    const body = ctx.body as { item: ClipboardItemV1 };
+    expect(body.item.externalRefs).toContainEqual(
+      expect.objectContaining({
+        kind: 'relation',
+        path: 'featuredBlogs',
+        mainFieldName: 'slug',
+        items: [expect.objectContaining({ id: 101, mainField: 'blog-slug' })],
+      }),
+    );
+  });
 });

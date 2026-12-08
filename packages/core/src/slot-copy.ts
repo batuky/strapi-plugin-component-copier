@@ -10,7 +10,7 @@ import type {
   SlotKind,
   StrapiMajor,
 } from './types';
-import { isPlainObject } from './utils';
+import { isPlainObject, resolveMainField } from './utils';
 
 /** Why a Copy was refused. Core returns reasons; adapters never pick HTTP statuses themselves. */
 export type CopyFailureReason =
@@ -78,6 +78,14 @@ export interface CopyPort {
   canReadEntry: (entry: Record<string, unknown>) => boolean | Promise<boolean>;
   /** Field-level output sanitization under the editor's permissions. */
   sanitizeOutput: (entry: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /**
+   * Main Field configured in the Content Manager for a relation attribute within a component,
+   * or undefined when none is configured (core falls back to the target schema's default).
+   */
+  mainFieldFor?: (
+    componentUid: string,
+    attribute: string,
+  ) => Promise<string | undefined> | string | undefined;
   /** Draft/published status of the Source Entry, when the major distinguishes them. */
   sourceStatus?: DocumentStatus;
 }
@@ -161,6 +169,65 @@ export async function copySlotItem(
       ? request.componentUid
       : undefined;
 
+  const mainFieldCache = new Map<string, string | undefined>();
+  const preloadMainFields = async (rootComponentUids: readonly string[]) => {
+    if (!port.mainFieldFor) {
+      return;
+    }
+    const visit = async (compUid: string, depth: number, ancestors: ReadonlySet<string>) => {
+      const schema = registry.components[compUid];
+      if (!schema) {
+        return;
+      }
+      const nextAncestors = new Set(ancestors);
+      nextAncestors.add(compUid);
+      for (const [attrName, attr] of Object.entries(schema.attributes)) {
+        if (attr.private) {
+          continue;
+        }
+        if (attr.type === 'relation' && attr.target) {
+          const cacheKey = `${compUid}::${attrName}`;
+          if (!mainFieldCache.has(cacheKey)) {
+            const configured = await port.mainFieldFor!(compUid, attrName);
+            mainFieldCache.set(
+              cacheKey,
+              typeof configured === 'string' && configured.trim().length > 0
+                ? configured.trim()
+                : undefined,
+            );
+          }
+        } else if (
+          attr.type === 'component' &&
+          !nextAncestors.has(attr.component) &&
+          depth < maxDepth
+        ) {
+          await visit(attr.component, depth + 1, nextAncestors);
+        }
+      }
+    };
+    for (const rootUid of rootComponentUids) {
+      await visit(rootUid, 0, new Set<string>());
+    }
+  };
+
+  const resolveRelationMainField = (
+    compUid: string,
+    attrName: string,
+    targetUid: string,
+  ): string | undefined =>
+    mainFieldCache.get(`${compUid}::${attrName}`) ??
+    resolveMainField(registry.contentTypes[targetUid]);
+
+  const initialComponentUids =
+    slotAttr.type === 'component'
+      ? [slotAttr.component]
+      : slotAttr.type === 'dynamiczone'
+        ? validHint
+          ? [validHint]
+          : slotAttr.components
+        : [];
+  await preloadMainFields(initialComponentUids);
+
   const populateFor = (targetUid: string | undefined) =>
     buildSlotPopulate({
       registry,
@@ -168,6 +235,7 @@ export async function copySlotItem(
       slotName,
       maxDepth,
       strapiMajor,
+      resolveRelationMainField,
       ...(targetUid ? { targetComponentUids: [targetUid] } : {}),
     }).populate;
 
@@ -184,6 +252,7 @@ export async function copySlotItem(
   if (validHint && isValidIndex(index)) {
     const persistedUid = persistedComponentUidAt(entry, slotName, index);
     if (persistedUid && persistedUid !== validHint) {
+      await preloadMainFields([persistedUid]);
       entry = await port.fetchSourceEntry(populateFor(persistedUid));
       if (!entry) {
         return entryNotFound();
@@ -251,6 +320,7 @@ export async function copySlotItem(
     ),
     ...(port.sourceStatus ? { sourceStatus: port.sourceStatus } : {}),
     maxDepth,
+    resolveRelationMainField,
   });
 
   return { ok: true, item, warnings };

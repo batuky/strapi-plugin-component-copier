@@ -390,6 +390,59 @@ describe('Slot Copy', () => {
       expect(item.sourceStatus).toBeUndefined();
     });
   });
+
+  describe('Main Field from Content Manager configuration', () => {
+    it('populates and records the configured Main Field, falling back to the target schema default', async () => {
+      const port = createFakeCopyPort({
+        entry: {
+          id: 10,
+          locale: 'en',
+          contentSections: [
+            {
+              id: 1,
+              __component: 'sections.hero',
+              heading: 'Hero',
+              featuredBlogs: [{ id: 101, title: 'Release Notes', slug: 'release-notes', locale: 'en' }],
+              category: { id: 7, name: 'Product' },
+            },
+          ],
+        },
+        mainFieldFor: (componentUid, attribute) =>
+          componentUid === 'sections.hero' && attribute === 'featuredBlogs' ? 'slug' : undefined,
+      });
+
+      const item = expectItem(
+        await copySlotItem(request({ index: 0, componentUid: 'sections.hero' }), CONFIG, port),
+      );
+
+      const populate = port.populateCalls[0] as {
+        contentSections: { on: { 'sections.hero': { populate: Record<string, { fields: string[] }> } } };
+      };
+      expect(populate.contentSections.on['sections.hero'].populate['featuredBlogs']?.fields).toContain(
+        'slug',
+      );
+      expect(populate.contentSections.on['sections.hero'].populate['category']?.fields).toContain(
+        'name',
+      );
+
+      expect(item.externalRefs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'relation',
+            path: 'featuredBlogs',
+            mainFieldName: 'slug',
+            items: [expect.objectContaining({ id: 101, mainField: 'release-notes' })],
+          }),
+          expect.objectContaining({
+            kind: 'relation',
+            path: 'category',
+            mainFieldName: 'name',
+            items: [expect.objectContaining({ id: 7, mainField: 'Product' })],
+          }),
+        ]),
+      );
+    });
+  });
 });
 
 function expectItem(result: SlotCopyResult): ClipboardItemV1 {

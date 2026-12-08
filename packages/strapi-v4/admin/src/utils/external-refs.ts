@@ -2,14 +2,12 @@ import {
   applyExternalRefsToData,
   applyOriginGuard,
   deepClone,
-  isPlainObject,
   type ClipboardItemV1,
   type ExternalMediaRef,
   type ExternalRef,
   type ExternalRelationRef,
   type MediaAssetMetadata,
   type RelationTargetRefItem,
-  type SchemaRegistry,
 } from '@strapi-plugin-component-copier/core';
 
 const BASE_62_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -98,10 +96,7 @@ export function formatV4MediaRef(
   return items[0] ?? null;
 }
 
-export function formatV4RelationRef(
-  ref: ExternalRelationRef,
-  mainFieldName?: string,
-): V4NormalizedRelation[] {
+export function formatV4RelationRef(ref: ExternalRelationRef): V4NormalizedRelation[] {
   const isToMany = ref.relationType === 'oneToMany' || ref.relationType === 'manyToMany';
   const validItems = ref.items.filter(
     (item): item is RelationTargetRefItem & { id: number } =>
@@ -109,6 +104,7 @@ export function formatV4RelationRef(
   );
   const effectiveItems = isToMany ? validItems : validItems.slice(0, 1);
   const fractionalKeys = generateV4FractionalKeys(effectiveItems.length);
+  const mainFieldName = ref.mainFieldName;
 
   return effectiveItems.map((item, idx) => {
     const displayValue: string | number =
@@ -138,95 +134,22 @@ export function formatV4RelationRef(
   });
 }
 
-function extractMainFieldFromMetadata(
-  compMeta: Record<string, unknown> | undefined,
-  attrName: string,
-): string | undefined {
-  const attrMeta = compMeta?.[attrName];
-  if (!isPlainObject(attrMeta)) {
-    return undefined;
-  }
-  for (const section of ['edit', 'list'] as const) {
-    const sectionMeta = attrMeta[section];
-    if (!isPlainObject(sectionMeta)) {
-      continue;
-    }
-    const mainField = sectionMeta['mainField'];
-    if (isPlainObject(mainField) && typeof mainField['name'] === 'string' && mainField['name'].length > 0) {
-      return mainField['name'];
-    }
-  }
-  return undefined;
-}
-
-function resolveRelationMainFieldName(
-  registry: SchemaRegistry,
-  rootComponentUid: string,
-  ref: ExternalRelationRef,
-  componentMetadatas?: Record<string, Record<string, unknown>>,
-): string | undefined {
-  const segments = ref.path.split('.').map((seg) => seg.replace(/\[\d+\]$/, ''));
-  let currentCompUid = rootComponentUid;
-  const leafAttr = segments[segments.length - 1];
-
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    if (!seg) {
-      break;
-    }
-    const compSchema = registry.components[currentCompUid];
-    const attr = compSchema?.attributes[seg];
-    if (!attr || attr.type !== 'component') {
-      break;
-    }
-    currentCompUid = attr.component;
-  }
-
-  if (leafAttr && componentMetadatas) {
-    const fromMeta = extractMainFieldFromMetadata(componentMetadatas[currentCompUid], leafAttr);
-    if (fromMeta) {
-      return fromMeta;
-    }
-  }
-
-  return registry.contentTypes[ref.targetUid]?.mainField;
-}
-
-export function extractComponentMetadatas(
-  components: Record<string, { metadatas?: Record<string, unknown> }> | undefined,
-): Record<string, Record<string, unknown>> {
-  const out: Record<string, Record<string, unknown>> = {};
-  for (const [uid, comp] of Object.entries(components ?? {})) {
-    if (isPlainObject(comp?.metadatas)) {
-      out[uid] = comp.metadatas;
-    }
-  }
-  return out;
-}
-
 export interface HydrateV4ExternalRefsOptions {
   data: Record<string, unknown>;
-  componentUid: string;
-  registry: SchemaRegistry;
   resolvedRefs: ExternalRef[];
-  componentMetadatas?: Record<string, Record<string, unknown>>;
 }
 
 export function hydrateV4ExternalRefs(
   options: HydrateV4ExternalRefsOptions,
 ): Record<string, unknown> {
-  const { data, componentUid, registry, resolvedRefs, componentMetadatas } = options;
+  const { data, resolvedRefs } = options;
   if (resolvedRefs.length === 0) {
     return data;
   }
 
   return applyExternalRefsToData(data, resolvedRefs, {
     formatMedia: (ref) => formatV4MediaRef(ref),
-    formatRelation: (ref) =>
-      formatV4RelationRef(
-        ref,
-        resolveRelationMainFieldName(registry, componentUid, ref, componentMetadatas),
-      ),
+    formatRelation: (ref) => formatV4RelationRef(ref),
   });
 }
 

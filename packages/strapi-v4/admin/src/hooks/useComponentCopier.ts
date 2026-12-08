@@ -37,7 +37,6 @@ import { PLUGIN_ID } from '../pluginId';
 import enMessages from '../translations/en.json';
 import { isDeepEqual } from '../utils/dirty';
 import {
-  extractComponentMetadatas,
   getCrossOriginPreviewInfo,
   type CrossOriginPreviewInfo,
 } from '../utils/external-refs';
@@ -134,11 +133,6 @@ export function useComponentCopier(
     [layout, allLayoutData],
   );
 
-  const componentMetadatas = useMemo(
-    () => extractComponentMetadatas(allLayoutData?.components),
-    [allLayoutData?.components],
-  );
-
   const isDirty = useMemo(
     () => !isCreatingEntry && !isDeepEqual(modifiedData, initialData),
     [isCreatingEntry, modifiedData, initialData],
@@ -154,6 +148,14 @@ export function useComponentCopier(
     return map;
   }, [slots, modifiedData]);
 
+  const initialSlotValues = useMemo(() => {
+    const map: Record<string, unknown> = {};
+    for (const slot of slots) {
+      map[slot.name] = initialData?.[slot.name];
+    }
+    return map;
+  }, [slots, initialData]);
+
   const currentLocale =
     typeof modifiedData?.['locale'] === 'string' ? modifiedData['locale'] : null;
 
@@ -165,13 +167,11 @@ export function useComponentCopier(
     entryId,
     targetSchema,
     registry,
-    componentMetadatas,
     isCreatingEntry,
     isDirty,
     currentLocale,
     slotValues,
-    modifiedData,
-    initialData,
+    initialSlotValues,
     onChange,
     get,
     post,
@@ -182,13 +182,11 @@ export function useComponentCopier(
     entryId,
     targetSchema,
     registry,
-    componentMetadatas,
     isCreatingEntry,
     isDirty,
     currentLocale,
     slotValues,
-    modifiedData,
-    initialData,
+    initialSlotValues,
     onChange,
     get,
     post,
@@ -225,6 +223,7 @@ export function useComponentCopier(
         const cur = latestRef.current;
         const response = await cur.post<ResolveResponse>(`/${PLUGIN_ID}/resolve`, {
           targetModelUid: request.targetModelUid,
+          ...(request.componentUid !== undefined ? { componentUid: request.componentUid } : {}),
           sourceLocale: request.sourceLocale,
           targetLocale: request.targetLocale,
           externalRefs: request.externalRefs,
@@ -246,22 +245,28 @@ export function useComponentCopier(
           isDirty: cur.isDirty,
           currentLocale: cur.currentLocale,
           slotValues: cur.slotValues,
+          initialSlotValues: cur.initialSlotValues,
         };
       },
       transport,
-      formatComponentForForm: ({ componentUid, slotName, slotKind, data, resolvedRefs }) => {
-        const cur = latestRef.current;
-        return formatComponentForV4Form({
-          registry: cur.registry,
+      formatComponentForForm: ({
+        registry,
+        componentUid,
+        slotKind,
+        data,
+        resolvedRefs,
+        currentSlotValue,
+        initialSlotValue,
+      }) =>
+        formatComponentForV4Form({
+          registry,
           componentUid,
           slotKind,
           data,
           resolvedRefs,
-          componentMetadatas: cur.componentMetadatas,
-          modifiedSlotValue: cur.modifiedData?.[slotName],
-          initialSlotValue: cur.initialData?.[slotName],
-        });
-      },
+          currentSlotValue,
+          initialSlotValue,
+        }),
       onInjectPaste: (payload) => {
         const cur = latestRef.current;
         cur.onChange({

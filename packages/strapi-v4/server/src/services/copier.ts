@@ -8,6 +8,7 @@ import {
 } from '@strapi-plugin-component-copier/core';
 import type { ComponentCopierPluginConfig } from '../config';
 import { buildSchemaRegistryFromStrapi } from '../schema';
+import { createV4MainFieldLookup } from './main-field';
 import {
   resolveExternalReferences,
   type ResolveServiceParams,
@@ -82,6 +83,7 @@ export function createV4CopyPort(
     // bare component attribute name, so sanitizeOutput (not cannot.read(entry, slot)) is the
     // canonical field-level check, matching @strapi/plugin-content-manager's own controller.
     sanitizeOutput: (entry) => permissionChecker.sanitizeOutput(entry),
+    mainFieldFor: createV4MainFieldLookup(strapi),
   };
 }
 

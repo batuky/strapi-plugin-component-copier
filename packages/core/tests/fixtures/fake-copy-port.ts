@@ -17,6 +17,10 @@ export interface FakeCopyPortOptions {
   strapiMajor?: StrapiMajor;
   canReadEntry?: (entry: Entry) => boolean;
   sanitizeOutput?: (entry: Entry) => Entry;
+  mainFieldFor?: (
+    componentUid: string,
+    attribute: string,
+  ) => Promise<string | undefined> | string | undefined;
   sourceStatus?: DocumentStatus;
 }
 
@@ -50,15 +54,23 @@ function stripUnpopulated(
  * - an `on` entry of `true` returns that component without its nested components, media, or
  *   relations.
  */
-export function createFakeCopyPort(options: FakeCopyPortOptions): CopyPort {
+export interface FakeCopyPort extends CopyPort {
+  populateCalls: Array<Record<string, unknown>>;
+}
+
+export function createFakeCopyPort(options: FakeCopyPortOptions): FakeCopyPort {
   const registry = options.registry ?? createPageSchemaRegistry();
   const modelUid = options.modelUid ?? 'api::page.page';
+  const populateCalls: Array<Record<string, unknown>> = [];
 
   return {
     strapiMajor: options.strapiMajor ?? 4,
     registry,
+    populateCalls,
     ...(options.sourceStatus ? { sourceStatus: options.sourceStatus } : {}),
+    ...(options.mainFieldFor ? { mainFieldFor: options.mainFieldFor } : {}),
     async fetchSourceEntry(populate) {
+      populateCalls.push(populate);
       if (!options.entry) {
         return null;
       }

@@ -9,6 +9,7 @@ import {
   type ResolvePort,
 } from '@strapi-plugin-component-copier/core';
 import { buildSchemaRegistryFromStrapi } from '../schema';
+import { createV4MainFieldLookup } from './main-field';
 import type {
   ResolveReferencesRequestBody,
   StrapiV4Instance,
@@ -134,6 +135,8 @@ function toRelationTargetRefItem(
   const mainValue = mainFieldName ? raw[mainFieldName] : undefined;
   if (typeof mainValue === 'string' && mainValue.length > 0) {
     item.mainField = mainValue;
+  } else if (typeof mainValue === 'number' && Number.isFinite(mainValue)) {
+    item.mainField = String(mainValue);
   }
 
   if (hasDraftAndPublish) {
@@ -176,6 +179,7 @@ export function createV4ResolvePort(
 
   return {
     registry: buildSchemaRegistryFromStrapi(strapi),
+    mainFieldFor: createV4MainFieldLookup(strapi),
 
     async findMediaAssets(ids) {
       if (!canReadMediaAssets(permissionCheckerService, userAbility)) {
@@ -195,7 +199,7 @@ export function createV4ResolvePort(
       return assets;
     },
 
-    async findRelationTargets({ targetUid, ids, localized, targetLocale }) {
+    async findRelationTargets({ targetUid, mainFieldName: requestedMainField, ids, localized, targetLocale }) {
       const found: Record<string, RelationTargetRefItem> = {};
       const missingLocalization: string[] = [];
       const modelDef = strapi.contentTypes[targetUid];
@@ -209,7 +213,7 @@ export function createV4ResolvePort(
       }
 
       const hasDraftAndPublish = modelDef.options?.draftAndPublish !== false;
-      const mainFieldName = resolveMainField(modelDef);
+      const mainFieldName = requestedMainField ?? resolveMainField(modelDef);
       const fields = buildMinimalRelationFields(modelDef, mainFieldName, localized);
       const toItem = async (row: Record<string, unknown>) =>
         toRelationTargetRefItem(
@@ -273,10 +277,22 @@ export async function resolveExternalReferences(
   strapi: StrapiV4Instance,
   params: ResolveServiceParams,
 ): Promise<ResolveServiceResult> {
-  const { targetModelUid, sourceLocale = null, targetLocale = null, externalRefs, userAbility } =
-    params;
+  const {
+    targetModelUid,
+    componentUid,
+    sourceLocale = null,
+    targetLocale = null,
+    externalRefs,
+    userAbility,
+  } = params;
   return resolveReferences(
-    { targetModelUid, sourceLocale, targetLocale, externalRefs },
+    {
+      targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
+      sourceLocale,
+      targetLocale,
+      externalRefs,
+    },
     createV4ResolvePort(strapi, { userAbility }),
   );
 }

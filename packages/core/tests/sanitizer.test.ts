@@ -325,6 +325,7 @@ describe('sanitizeComponentSnapshot (recursive sanitizer & ClipboardItemV1 build
           targetUid: 'api::blog.blog',
           relationType: 'oneToMany',
           isLocalizedTarget: true,
+          mainFieldName: 'title',
           items: [
             {
               id: 101,
@@ -348,6 +349,7 @@ describe('sanitizeComponentSnapshot (recursive sanitizer & ClipboardItemV1 build
           targetUid: 'api::category.category',
           relationType: 'manyToOne',
           isLocalizedTarget: false,
+          mainFieldName: 'name',
           items: [
             {
               id: 7,
@@ -363,6 +365,7 @@ describe('sanitizeComponentSnapshot (recursive sanitizer & ClipboardItemV1 build
           targetUid: 'api::author.author',
           relationType: 'oneToOne',
           isLocalizedTarget: false,
+          mainFieldName: 'fullName',
           items: [
             {
               id: 3,
@@ -377,6 +380,7 @@ describe('sanitizeComponentSnapshot (recursive sanitizer & ClipboardItemV1 build
           targetUid: 'api::tag.tag',
           relationType: 'manyToMany',
           isLocalizedTarget: false,
+          mainFieldName: 'slug',
           items: [
             { id: 11, documentId: 'tag-doc-11', mainField: 'cms' },
             { id: 12, documentId: 'tag-doc-12', mainField: 'headless' },
@@ -388,6 +392,7 @@ describe('sanitizeComponentSnapshot (recursive sanitizer & ClipboardItemV1 build
           targetUid: 'api::blog.blog',
           relationType: 'oneToOne',
           isLocalizedTarget: true,
+          mainFieldName: 'title',
           items: [
             {
               id: 109,

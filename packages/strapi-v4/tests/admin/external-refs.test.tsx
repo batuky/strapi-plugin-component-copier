@@ -229,6 +229,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
         targetUid: 'api::privilege.privilege',
         relationType: 'oneToOne',
         isLocalizedTarget: false,
+        mainFieldName: 'label',
         items: [{ id: 50, mainField: 'VIP', publishedAt: '2026-01-01T00:00:00.000Z' }],
       },
       {
@@ -237,6 +238,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
         targetUid: 'api::blog.blog',
         relationType: 'oneToMany',
         isLocalizedTarget: true,
+        mainFieldName: 'title',
         items: [
           { id: 101, mainField: 'Blog One', publishedAt: '2026-01-01T00:00:00.000Z', locale: 'en' },
           { id: 102, mainField: 'Blog Draft', publishedAt: null, locale: 'en' },
@@ -248,6 +250,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
         targetUid: 'api::privilege.privilege',
         relationType: 'manyToOne',
         isLocalizedTarget: false,
+        mainFieldName: 'label',
         items: [{ id: 51, mainField: 'Draft Privilege', publishedAt: null }],
       },
       {
@@ -256,6 +259,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
         targetUid: 'api::tag.tag',
         relationType: 'manyToMany',
         isLocalizedTarget: false,
+        mainFieldName: 'name',
         items: [
           { id: 1, mainField: 'Fintech' },
           { id: 2, mainField: 'SaaS' },
@@ -323,6 +327,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
     expect(mockFetchClient.post).toHaveBeenCalledTimes(1);
     expect(mockFetchClient.post).toHaveBeenCalledWith('/component-copier/resolve', {
       targetModelUid: 'api::page.page',
+      componentUid: 'sections.hero',
       sourceLocale: 'en',
       targetLocale: 'en',
       externalRefs,
@@ -486,6 +491,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
             targetUid: 'api::blog.blog',
             relationType: 'oneToMany',
             isLocalizedTarget: true,
+            mainFieldName: 'title',
             items: [
               {
                 id: 201,
@@ -525,6 +531,7 @@ describe('Strapi v4 Admin Seam 3 — External References, Locale Resolution & Or
 
     expect(mockFetchClient.post).toHaveBeenCalledWith('/component-copier/resolve', {
       targetModelUid: 'api::page.page',
+      componentUid: 'sections.hero',
       sourceLocale: 'tr',
       targetLocale: 'en',
       externalRefs,

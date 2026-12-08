@@ -36,6 +36,7 @@ export interface CopyResponse {
 
 export interface ResolveRequest {
   targetModelUid: string;
+  componentUid?: string;
   sourceLocale: string | null;
   targetLocale: string | null;
   targetStatus?: DocumentStatus;
@@ -61,15 +62,18 @@ export interface CopierEntryContext {
   currentLocale: string | null;
   currentStatus?: DocumentStatus;
   slotValues: Record<string, unknown>;
+  initialSlotValues?: Record<string, unknown>;
 }
 
 export interface FormatComponentParams {
+  registry: SchemaRegistry;
   componentUid: string;
   slotName: string;
   slotKind: SlotKind;
   data: Record<string, unknown>;
   resolvedRefs: ExternalRef[];
   currentSlotValue: unknown;
+  initialSlotValue?: unknown;
 }
 
 export interface PreparedPastePayload {
@@ -525,6 +529,7 @@ export function createCopierController(options: CopierControllerOptions): Copier
         try {
           const resolveRes = await transport.resolveReferences({
             targetModelUid: ctx.modelUid,
+            componentUid: clip.componentUid,
             sourceLocale: clip.sourceLocale,
             targetLocale: ctx.currentLocale,
             ...(ctx.currentStatus !== undefined ? { targetStatus: ctx.currentStatus } : {}),
@@ -543,12 +548,16 @@ export function createCopierController(options: CopierControllerOptions): Copier
       emit({ busy: 'pasting', lastError: null });
       const formattedData = formatComponentForForm
         ? formatComponentForForm({
+            registry: ctx.registry,
             componentUid: clip.componentUid,
             slotName: targetSlotName,
             slotKind: slotCheck.slotKind,
             data: drift.data,
             resolvedRefs,
             currentSlotValue,
+            ...(ctx.initialSlotValues !== undefined
+              ? { initialSlotValue: ctx.initialSlotValues[targetSlotName] }
+              : {}),
           })
         : drift.data;
 

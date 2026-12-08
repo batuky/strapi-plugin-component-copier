@@ -13,6 +13,8 @@ export interface FakeRelationTarget {
   id: number;
   documentId?: string;
   mainField?: string;
+  /** Additional attribute values on the target row (e.g. `title`, `slug`, `code`). */
+  fields?: Record<string, unknown>;
   locale?: string;
   publishedAt?: string | null;
   /** False when the editor's row-level permissions hide this row. Defaults to true. */
@@ -30,6 +32,10 @@ export interface FakeResolvePortOptions {
   media?: FakeMediaAsset[];
   /** Relation Target rows per content type UID. */
   targets?: Record<string, FakeRelationTarget[]>;
+  mainFieldFor?: (
+    componentUid: string,
+    attribute: string,
+  ) => Promise<string | undefined> | string | undefined;
 }
 
 export interface FakeResolvePort extends ResolvePort {
@@ -37,10 +43,17 @@ export interface FakeResolvePort extends ResolvePort {
   relationCalls: RelationTargetQuery[];
 }
 
-function toItem(row: FakeRelationTarget): RelationTargetRefItem {
+function toItem(row: FakeRelationTarget, mainFieldName?: string): RelationTargetRefItem {
   const item: RelationTargetRefItem = { id: row.id };
   if (row.documentId !== undefined) item.documentId = row.documentId;
-  if (row.mainField !== undefined) item.mainField = row.mainField;
+  const rawFromField = mainFieldName ? row.fields?.[mainFieldName] : undefined;
+  const resolvedMain =
+    typeof rawFromField === 'string' && rawFromField.length > 0
+      ? rawFromField
+      : typeof rawFromField === 'number' && Number.isFinite(rawFromField)
+        ? String(rawFromField)
+        : row.mainField;
+  if (resolvedMain !== undefined) item.mainField = resolvedMain;
   if (row.publishedAt !== undefined) item.publishedAt = row.publishedAt;
   if (row.locale !== undefined) item.locale = row.locale;
   return item;
@@ -63,6 +76,7 @@ export function createFakeResolvePort(options: FakeResolvePortOptions = {}): Fak
     registry,
     mediaCalls,
     relationCalls,
+    ...(options.mainFieldFor ? { mainFieldFor: options.mainFieldFor } : {}),
     async findMediaAssets(ids) {
       mediaCalls.push([...ids]);
       return media
@@ -84,14 +98,14 @@ export function createFakeResolvePort(options: FakeResolvePortOptions = {}): Fak
           continue;
         }
         if (query.targetLocale === null || row.locale === query.targetLocale) {
-          found[key] = toItem(row);
+          found[key] = toItem(row, query.mainFieldName);
           continue;
         }
         const counterpart = (row.localizations ?? []).find(
           (loc) => loc.locale === query.targetLocale && loc.readable !== false,
         );
         if (counterpart) {
-          found[key] = toItem(counterpart);
+          found[key] = toItem(counterpart, query.mainFieldName);
         } else {
           missingLocalization.push(key);
         }

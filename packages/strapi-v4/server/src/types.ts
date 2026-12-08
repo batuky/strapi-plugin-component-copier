@@ -48,6 +48,12 @@ export interface StrapiV4PermissionCheckerService {
   create: (params: { userAbility: unknown; model: string }) => StrapiV4PermissionChecker;
 }
 
+export interface StrapiV4ComponentsService {
+  findConfiguration: (
+    component: StrapiV4ComponentDefinition,
+  ) => Promise<Record<string, unknown> | null>;
+}
+
 export interface StrapiV4Instance {
   contentTypes: Record<string, StrapiV4ModelDefinition>;
   components: Record<string, StrapiV4ComponentDefinition>;
@@ -98,6 +104,7 @@ export interface CopyComponentRequestBody {
 
 export interface ResolveReferencesRequestBody {
   targetModelUid: string;
+  componentUid?: string;
   sourceLocale?: string | null;
   targetLocale?: string | null;
   externalRefs: ExternalRef[];

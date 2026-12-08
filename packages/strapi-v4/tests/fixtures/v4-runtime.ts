@@ -28,6 +28,8 @@ export interface FakeStrapiV4RuntimeOptions {
   pluginConfig?: { maxDepth?: number; maxHistoryItems?: number };
   /** Content type UIDs registered as single types (all others are collection types). */
   singleTypes?: string[];
+  /** Content Manager component configurations returned by `components.findConfiguration`. */
+  componentConfigurations?: Record<string, Record<string, unknown>>;
 }
 
 export function createV4SchemaFixtures(): SchemaRegistry {
@@ -367,6 +369,14 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
           service(serviceName: string) {
             if (serviceName === 'permission-checker') {
               return permissionCheckerService;
+            }
+            if (serviceName === 'components') {
+              return {
+                async findConfiguration(component: { uid: string }) {
+                  const cfg = options.componentConfigurations?.[component.uid];
+                  return cfg ? structuredClone(cfg) : { uid: component.uid, metadatas: {} };
+                },
+              };
             }
             throw new Error(`Unknown content-manager service: ${serviceName}`);
           },

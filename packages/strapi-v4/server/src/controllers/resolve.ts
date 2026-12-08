@@ -20,12 +20,19 @@ export function parseResolveRequestBody(
   }
 
   const targetModelUid = raw['targetModelUid'];
+  const componentUid = raw['componentUid'];
   const sourceLocale = raw['sourceLocale'];
   const targetLocale = raw['targetLocale'];
   const externalRefs = raw['externalRefs'];
 
   if (typeof targetModelUid !== 'string' || targetModelUid.trim().length === 0) {
     return { ok: false, message: 'Field "targetModelUid" must be a non-empty string.' };
+  }
+  if (
+    componentUid !== undefined &&
+    (typeof componentUid !== 'string' || componentUid.trim().length === 0)
+  ) {
+    return { ok: false, message: 'Field "componentUid" must be a non-empty string when provided.' };
   }
   if (sourceLocale !== undefined && sourceLocale !== null && typeof sourceLocale !== 'string') {
     return {
@@ -56,6 +63,7 @@ export function parseResolveRequestBody(
     ok: true,
     data: {
       targetModelUid,
+      ...(componentUid !== undefined ? { componentUid } : {}),
       sourceLocale: sourceLocale ?? null,
       targetLocale: targetLocale ?? null,
       externalRefs: externalRefs as ExternalRef[],

@@ -11,10 +11,13 @@ import {
   reconcileResolvedReferences,
   type MissingLocalizationKeys,
 } from './references';
+import { resolveMainField } from './utils';
 
 export interface ReferenceResolutionRequest {
   /** Content type of the Target Entry being pasted into. */
   targetModelUid: string;
+  /** Root component UID of the Clipboard Item, used to look up configured Main Fields along each ref path. */
+  componentUid?: string;
   externalRefs: ExternalRef[];
   sourceLocale: string | null;
   targetLocale: string | null;
@@ -32,9 +35,11 @@ export type ReferenceResolutionResult =
   | { ok: true; resolvedRefs: ExternalRef[]; warnings: CopierWarning[] }
   | { ok: false; reason: ResolutionFailureReason; message: string };
 
-/** One batched Relation Target lookup for a single content type. */
+/** One batched Relation Target lookup for a single content type and Main Field. */
 export interface RelationTargetQuery {
   targetUid: string;
+  /** Main Field attribute name to select and project onto `RelationTargetRefItem.mainField`. */
+  mainFieldName?: string;
   ids: number[];
   documentIds: string[];
   /** Whether the content type is localized in the current schema. */
@@ -66,13 +71,21 @@ export interface ResolvePort {
   findMediaAssets: (ids: number[]) => Promise<MediaAssetMetadata[]>;
   /** Readable, sanitized Relation Targets; unreadable or absent rows are omitted. */
   findRelationTargets: (query: RelationTargetQuery) => Promise<RelationTargetLookup>;
+  /**
+   * Main Field configured in the Content Manager for a relation attribute within a component,
+   * or undefined when none is configured (core falls back to the target schema's default).
+   */
+  mainFieldFor?: (
+    componentUid: string,
+    attribute: string,
+  ) => Promise<string | undefined> | string | undefined;
 }
 
 export async function resolveReferences(
   request: ReferenceResolutionRequest,
   port: ResolvePort,
 ): Promise<ReferenceResolutionResult> {
-  const { targetModelUid, sourceLocale, targetLocale, status } = request;
+  const { targetModelUid, componentUid, sourceLocale, targetLocale, status } = request;
   const { registry } = port;
 
   if (!registry.contentTypes[targetModelUid]) {
@@ -87,15 +100,48 @@ export async function resolveReferences(
     return { ok: true, resolvedRefs: [], warnings: [] };
   }
 
+  const mainFieldCache = new Map<string, string | undefined>();
+  const resolveMainFieldForPath = async (
+    path: string,
+    targetUid: string,
+  ): Promise<string | undefined> => {
+    if (componentUid && port.mainFieldFor) {
+      const owner = resolveOwningComponentAttribute(registry, componentUid, path);
+      if (owner) {
+        const cacheKey = `${owner.componentUid}::${owner.attribute}`;
+        let configured: string | undefined;
+        if (mainFieldCache.has(cacheKey)) {
+          configured = mainFieldCache.get(cacheKey);
+        } else {
+          const raw = await port.mainFieldFor(owner.componentUid, owner.attribute);
+          configured = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
+          mainFieldCache.set(cacheKey, configured);
+        }
+        if (configured) {
+          return configured;
+        }
+      }
+    }
+    return resolveMainField(registry.contentTypes[targetUid]);
+  };
+
   // Whether a Relation Target is localized comes from the current schema; the flag recorded in
-  // the Clipboard Item is only a hint and is overwritten here.
-  const externalRefs = request.externalRefs.map((ref): ExternalRef => {
+  // the Clipboard Item is only a hint and is overwritten here. Main Field is resolved from the
+  // owning component's Content Manager configuration, falling back to the target schema's default.
+  const externalRefs: ExternalRef[] = [];
+  for (const ref of request.externalRefs) {
     if (ref.kind !== 'relation') {
-      return ref;
+      externalRefs.push(ref);
+      continue;
     }
     const isLocalizedTarget = isLocalizedInSchema(registry, ref.targetUid);
-    return isLocalizedTarget === ref.isLocalizedTarget ? ref : { ...ref, isLocalizedTarget };
-  });
+    const mainFieldName = await resolveMainFieldForPath(ref.path, ref.targetUid);
+    externalRefs.push({
+      ...ref,
+      isLocalizedTarget,
+      ...(mainFieldName ? { mainFieldName } : {}),
+    });
+  }
 
   const plan = planExternalReferenceResolution({ externalRefs, sourceLocale, targetLocale });
 
@@ -118,6 +164,7 @@ export async function resolveReferences(
     }
     const lookup = await port.findRelationTargets({
       targetUid: batch.targetUid,
+      ...(batch.mainFieldName !== undefined ? { mainFieldName: batch.mainFieldName } : {}),
       ids: batch.ids,
       documentIds: batch.documentIds,
       localized: batch.isLocalizedTarget,
@@ -125,8 +172,8 @@ export async function resolveReferences(
       targetLocale: batch.requiresLocaleResolution ? targetLocale : null,
       ...(status !== undefined ? { status } : {}),
     });
-    relationsByTarget[batch.targetUid] = lookup.found;
-    missingLocalizationKeys[batch.targetUid] = lookup.missingLocalization;
+    relationsByTarget[batch.batchKey] = lookup.found;
+    missingLocalizationKeys[batch.batchKey] = lookup.missingLocalization;
   }
 
   const reconciled = reconcileResolvedReferences({
@@ -137,6 +184,32 @@ export async function resolveReferences(
   });
 
   return { ok: true, resolvedRefs: reconciled.resolvedRefs, warnings: reconciled.warnings };
+}
+
+function resolveOwningComponentAttribute(
+  registry: SchemaRegistry,
+  rootComponentUid: string,
+  path: string,
+): { componentUid: string; attribute: string } | null {
+  const segments = path.split('.').map((seg) => seg.replace(/\[\d+\]$/, ''));
+  const leafAttr = segments[segments.length - 1];
+  if (!leafAttr) {
+    return null;
+  }
+  let currentCompUid = rootComponentUid;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i];
+    if (!seg) {
+      return null;
+    }
+    const compSchema = registry.components[currentCompUid];
+    const attr = compSchema?.attributes[seg];
+    if (!attr || attr.type !== 'component') {
+      return null;
+    }
+    currentCompUid = attr.component;
+  }
+  return { componentUid: currentCompUid, attribute: leafAttr };
 }
 
 function isLocalizedInSchema(registry: SchemaRegistry, uid: string): boolean {

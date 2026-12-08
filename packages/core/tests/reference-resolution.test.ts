@@ -123,7 +123,7 @@ describe('Reference Resolution', () => {
       const localeResolution = sourceLocale === 'tr' && targetLocale === 'en';
       expect(result).toEqual({
         ok: true,
-        resolvedRefs: [{ ...relation('featuredBlogs', 'api::blog.blog', true, []), items }],
+        resolvedRefs: [{ ...relation('featuredBlogs', 'api::blog.blog', true, [], 'title'), items }],
         warnings: localeResolution
           ? [expect.objectContaining({ code: 'MISSING_LOCALE_TARGET', path: 'featuredBlogs', count: 1 })]
           : [],
@@ -142,7 +142,7 @@ describe('Reference Resolution', () => {
         ok: true,
         resolvedRefs: [
           {
-            ...relation('category', 'api::category.category', false, []),
+            ...relation('category', 'api::category.category', false, [], 'name'),
             items: [{ id: 7, mainField: 'Engineering', locale: 'tr' }],
           },
         ],
@@ -170,7 +170,7 @@ describe('Reference Resolution', () => {
         ok: true,
         resolvedRefs: [
           {
-            ...relation('featuredBlogs', 'api::blog.blog', true, []),
+            ...relation('featuredBlogs', 'api::blog.blog', true, [], 'title'),
             items: [{ id: 201, mainField: 'Blog EN', locale: 'en' }],
           },
         ],
@@ -192,7 +192,7 @@ describe('Reference Resolution', () => {
         ok: true,
         resolvedRefs: [
           {
-            ...relation('category', 'api::category.category', false, []),
+            ...relation('category', 'api::category.category', false, [], 'name'),
             items: [{ id: 7, mainField: 'Engineering' }],
           },
         ],
@@ -243,7 +243,7 @@ describe('Reference Resolution', () => {
       ok: true,
       resolvedRefs: [
         {
-          ...relation('featuredBlogs', 'api::blog.blog', true, []),
+          ...relation('featuredBlogs', 'api::blog.blog', true, [], 'title'),
           items: [
             { id: 201, mainField: 'Blog EN', locale: 'en' },
             { id: 106, mainField: 'Already EN', locale: 'en' },
@@ -282,9 +282,123 @@ describe('Reference Resolution', () => {
     );
 
     expect(port.relationCalls).toEqual([
-      { targetUid: 'api::tag.tag', ids: [1, 2], documentIds: [], localized: false, sourceLocale: 'tr', targetLocale: null, status: 'draft' },
-      { targetUid: 'api::blog.blog', ids: [101], documentIds: [], localized: true, sourceLocale: 'tr', targetLocale: null, status: 'draft' },
+      { targetUid: 'api::tag.tag', mainFieldName: 'slug', ids: [1, 2], documentIds: [], localized: false, sourceLocale: 'tr', targetLocale: null, status: 'draft' },
+      { targetUid: 'api::blog.blog', mainFieldName: 'title', ids: [101], documentIds: [], localized: true, sourceLocale: 'tr', targetLocale: null, status: 'draft' },
     ]);
+  });
+
+  describe('Main Field from Content Manager configuration', () => {
+    it('uses the Main Field configured for the owning component attribute and emits mainFieldName', async () => {
+      const port = createFakeResolvePort({
+        targets: {
+          'api::blog.blog': [
+            { id: 101, locale: 'en', fields: { title: 'Release Notes', slug: 'release-notes' } },
+          ],
+        },
+        mainFieldFor: (componentUid, attribute) =>
+          componentUid === 'sections.hero' && attribute === 'featuredBlogs' ? 'slug' : undefined,
+      });
+
+      const result = await resolveReferences(
+        request({
+          componentUid: 'sections.hero',
+          sourceLocale: 'en',
+          targetLocale: 'en',
+          externalRefs: [relation('featuredBlogs', 'api::blog.blog', true, [101])],
+        }),
+        port,
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        resolvedRefs: [
+          {
+            ...relation('featuredBlogs', 'api::blog.blog', true, [], 'slug'),
+            items: [{ id: 101, mainField: 'release-notes', locale: 'en' }],
+          },
+        ],
+        warnings: [],
+      });
+      expect(port.relationCalls).toEqual([
+        expect.objectContaining({ targetUid: 'api::blog.blog', mainFieldName: 'slug' }),
+      ]);
+    });
+
+    it('falls back to the target schema default when mainFieldFor returns undefined', async () => {
+      const port = createFakeResolvePort({
+        targets: {
+          'api::blog.blog': [
+            { id: 101, locale: 'en', fields: { title: 'Release Notes', slug: 'release-notes' } },
+          ],
+        },
+        mainFieldFor: () => undefined,
+      });
+
+      const result = await resolveReferences(
+        request({
+          componentUid: 'sections.hero',
+          sourceLocale: 'en',
+          targetLocale: 'en',
+          externalRefs: [relation('featuredBlogs', 'api::blog.blog', true, [101])],
+        }),
+        port,
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        resolvedRefs: [
+          {
+            ...relation('featuredBlogs', 'api::blog.blog', true, [], 'title'),
+            items: [{ id: 101, mainField: 'Release Notes', locale: 'en' }],
+          },
+        ],
+        warnings: [],
+      });
+    });
+
+    it('resolves the same Relation Target with different Main Fields in two components', async () => {
+      const port = createFakeResolvePort({
+        targets: {
+          'api::blog.blog': [
+            { id: 101, locale: 'en', fields: { title: 'Release Notes', slug: 'release-notes' } },
+          ],
+        },
+        mainFieldFor: (componentUid, attribute) => {
+          if (componentUid === 'sections.hero' && attribute === 'featuredBlogs') return 'slug';
+          if (componentUid === 'elements.tag' && attribute === 'linkedBlog') return 'title';
+          return undefined;
+        },
+      });
+
+      const result = await resolveReferences(
+        request({
+          componentUid: 'sections.hero',
+          sourceLocale: 'en',
+          targetLocale: 'en',
+          externalRefs: [
+            relation('featuredBlogs', 'api::blog.blog', true, [101]),
+            relation('cards[0].badge.tags[0].linkedBlog', 'api::blog.blog', true, [101]),
+          ],
+        }),
+        port,
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        resolvedRefs: [
+          {
+            ...relation('featuredBlogs', 'api::blog.blog', true, [], 'slug'),
+            items: [{ id: 101, mainField: 'release-notes', locale: 'en' }],
+          },
+          {
+            ...relation('cards[0].badge.tags[0].linkedBlog', 'api::blog.blog', true, [], 'title'),
+            items: [{ id: 101, mainField: 'Release Notes', locale: 'en' }],
+          },
+        ],
+        warnings: [],
+      });
+      expect(port.relationCalls).toHaveLength(2);
+    });
   });
 });
 
@@ -293,6 +407,7 @@ function relation(
   targetUid: string,
   isLocalizedTarget: boolean,
   ids: number[],
+  mainFieldName?: string,
 ): ExternalRef {
   return {
     kind: 'relation',
@@ -300,6 +415,7 @@ function relation(
     targetUid,
     relationType: 'manyToMany',
     isLocalizedTarget,
+    ...(mainFieldName ? { mainFieldName } : {}),
     items: ids.map((id) => ({ id, mainField: `stale ${id}` })),
   };
 }
