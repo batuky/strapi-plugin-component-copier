@@ -1,4 +1,5 @@
 import {
+  httpStatusForFailure,
   isPlainObject,
   type SlotKind,
 } from '@strapi-plugin-component-copier/core';
@@ -7,6 +8,7 @@ import type {
   CopyComponentRequestBody,
   StrapiV4Instance,
   StrapiV4KoaContext,
+  StrapiV4PermissionCheckerService,
 } from '../types';
 import { createResolveControllerAction } from './resolve';
 
@@ -100,25 +102,45 @@ export default ({ strapi }: { strapi: StrapiV4Instance }) => ({
       return;
     }
 
+    const { modelUid, entryId } = parsed.data;
+    const userAbility = ctx.state?.userAbility;
+    if (!userAbility) {
+      ctx.forbidden('Admin authentication and permissions are required.');
+      return;
+    }
+
+    const permissionChecker = strapi
+      .plugin('content-manager')
+      .service<StrapiV4PermissionCheckerService>('permission-checker')
+      .create({ userAbility, model: modelUid });
+
+    // Model-level read RBAC before any query or Component Slot disclosure.
+    if (permissionChecker.cannot.read()) {
+      ctx.forbidden(`You do not have permission to read "${modelUid}".`);
+      return;
+    }
+
+    const modelDef = strapi.contentTypes[modelUid];
+    if (modelDef && modelDef.kind !== 'singleType' && (entryId === undefined || entryId === '')) {
+      ctx.badRequest('Field "entryId" is required for collection types.');
+      return;
+    }
+
     const copierService = strapi
       .plugin('component-copier')
       .service<CopierService>('copier');
 
-    const result = await copierService.copyComponent({
-      ...parsed.data,
-      userAbility: ctx.state?.userAbility,
-    });
+    const result = await copierService.copyComponent({ ...parsed.data, permissionChecker });
 
     if (!result.ok) {
-      if (result.status === 403) {
+      const status = httpStatusForFailure(result.reason);
+      if (status === 403) {
         ctx.forbidden(result.message);
-        return;
-      }
-      if (result.status === 404) {
+      } else if (status === 404) {
         ctx.notFound(result.message);
-        return;
+      } else {
+        ctx.badRequest(result.message);
       }
-      ctx.badRequest(result.message);
       return;
     }
 
