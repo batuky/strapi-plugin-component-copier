@@ -8,3 +8,4 @@ export * from './references';
 export * from './placement';
 export * from './controller';
 export * from './slot-copy';
+export * from './reference-resolution';

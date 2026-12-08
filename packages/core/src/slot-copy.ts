@@ -1,4 +1,5 @@
 import { buildSlotPopulate } from './populate';
+import type { ResolutionFailureReason } from './reference-resolution';
 import { sanitizeComponentSnapshot } from './sanitizer';
 import type {
   AttributeSchema,
@@ -22,8 +23,8 @@ export type CopyFailureReason =
   | 'FORBIDDEN_ENTRY'
   | 'FORBIDDEN_SLOT';
 
-/** Every failure reason core can return (Reference Resolution extends this union). */
-export type FailureReason = CopyFailureReason;
+/** Every failure reason core can return, from Slot Copy and Reference Resolution. */
+export type FailureReason = CopyFailureReason | ResolutionFailureReason;
 
 export type FailureHttpStatus = 400 | 403 | 404;
 
