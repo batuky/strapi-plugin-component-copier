@@ -1,6 +1,6 @@
 {
   "name": "@strapi-component-copier/strapi-v4",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Schema-driven copy and paste for Strapi v4 Dynamic Zones, Single Components, and Repeatable Components.",
   "license": "MIT",
   "author": "Batuhan Kaya",
