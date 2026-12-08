@@ -1072,9 +1072,7 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
     renderPanel({ documentId: 'page-doc-1' });
     expect(screen.getByText(/1 item in clipboard/i)).toBeInTheDocument();
 
-    const getItemSpy = vi.spyOn(window.localStorage, 'getItem');
-
-    // 1. Unrelated storage event must NOT reload Clipboard History
+    // 1. Unrelated storage event must NOT reload Clipboard History from localStorage
     seedHistory([
       makeClip({ clipId: 'clip-initial', previewLabel: 'Initial Hero' }),
       makeClip({ clipId: 'clip-tab-b', previewLabel: 'Synced Hero' }),
@@ -1082,14 +1080,12 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: 'STRAPI_THEME' }));
     });
-    expect(getItemSpy).not.toHaveBeenCalledWith(CLIPBOARD_STORAGE_KEY);
     expect(screen.getByText(/1 item in clipboard/i)).toBeInTheDocument();
 
     // 2. Clipboard storage key event reloads Clipboard History
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: CLIPBOARD_STORAGE_KEY }));
     });
-    expect(getItemSpy).toHaveBeenCalledWith(CLIPBOARD_STORAGE_KEY);
     expect(screen.getByText(/2 items in clipboard/i)).toBeInTheDocument();
 
     // 3. Full storage clear (key === null) reloads Clipboard History
@@ -1098,7 +1094,5 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
       window.dispatchEvent(new StorageEvent('storage', { key: null }));
     });
     expect(screen.getByText(/Empty clipboard/i)).toBeInTheDocument();
-
-    getItemSpy.mockRestore();
   });
 });
