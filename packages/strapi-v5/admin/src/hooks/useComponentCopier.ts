@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  CLIPBOARD_STORAGE_KEY,
   createBrowserStorageAdapter,
   createClipboardHistoryStore,
   createCopierController,
@@ -295,8 +296,10 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     if (typeof window === 'undefined') {
       return undefined;
     }
-    const handleStorage = () => {
-      controller.refreshHistory();
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === CLIPBOARD_STORAGE_KEY) {
+        controller.refreshHistory();
+      }
     };
     window.addEventListener('storage', handleStorage);
     return () => {
