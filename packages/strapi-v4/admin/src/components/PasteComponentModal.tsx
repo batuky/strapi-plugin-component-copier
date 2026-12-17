@@ -52,6 +52,7 @@ export interface PasteComponentModalProps {
   targetSlotItems: CopyableSlotBlock[];
   placement: PastePlacement;
   confirmOverwrite: boolean;
+  canPasteForm?: boolean;
   isBusy: boolean;
   lastError: string | null;
   onSelectClip: (clipId: string) => void;
@@ -78,6 +79,7 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
   targetSlotItems,
   placement,
   confirmOverwrite,
+  canPasteForm = true,
   isBusy,
   lastError,
   onSelectClip,
@@ -102,7 +104,11 @@ export const PasteComponentModal: React.FC<PasteComponentModalProps> = ({
 
   const needsOverwriteConfirm = Boolean(activeSlot?.requiresOverwriteConfirmation);
   const canPaste = Boolean(
-    selectedClip && activeSlot && !isBusy && (!needsOverwriteConfirm || confirmOverwrite),
+    canPasteForm &&
+      selectedClip &&
+      activeSlot &&
+      !isBusy &&
+      (!needsOverwriteConfirm || confirmOverwrite),
   );
   const placementMode = placement.mode;
   const afterIndex = placement.mode === 'after' ? placement.index : 0;

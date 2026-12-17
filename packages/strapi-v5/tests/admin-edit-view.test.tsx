@@ -36,6 +36,15 @@ interface MockCMContext {
   components: Record<string, unknown>;
 }
 
+interface MockRBACState {
+  canCreate: boolean;
+  canUpdate: boolean;
+  canRead: boolean;
+  canDelete: boolean;
+  canPublish: boolean;
+  isLoading: boolean;
+}
+
 const mockPost = vi.fn();
 const mockGet = vi.fn();
 const mockToggleNotification = vi.fn();
@@ -43,6 +52,7 @@ const mockUseFormSelectorResults: unknown[] = [];
 
 let currentFormState: MockFormState;
 let currentCMContext: MockCMContext;
+let currentRBACState: MockRBACState;
 let formListeners = new Set<() => void>();
 
 function notifyFormChange() {
@@ -65,6 +75,8 @@ vi.mock('@strapi/strapi/admin', () => ({
     return selected;
   },
   unstable_useContentManagerContext: () => currentCMContext,
+  useDocumentRBAC: (_consumerName: string, selector: (state: MockRBACState) => unknown) =>
+    selector(currentRBACState),
   useFetchClient: () => ({
     post: mockPost,
     get: mockGet,
@@ -146,6 +158,11 @@ function setupEditViewState(
     isCreatingEntry?: boolean;
     isSingleType?: boolean;
     modified?: boolean;
+    disabled?: boolean;
+    canCreate?: boolean;
+    canUpdate?: boolean;
+    isLoadingRBAC?: boolean;
+    hasDraftAndPublish?: boolean;
     values?: Record<string, unknown>;
     initialValues?: Record<string, unknown>;
     contentType?: Record<string, unknown>;
@@ -199,10 +216,19 @@ function setupEditViewState(
     values,
     initialValues,
     modified: overrides.modified ?? false,
-    disabled: false,
+    disabled: overrides.disabled ?? overrides.activeTab === 'published',
     getValues: () => currentFormState.values,
     onChange: onChangeSpy,
     addFieldRow: addFieldRowSpy,
+  };
+
+  currentRBACState = {
+    canCreate: overrides.canCreate ?? true,
+    canUpdate: overrides.canUpdate ?? true,
+    canRead: true,
+    canDelete: true,
+    canPublish: true,
+    isLoading: overrides.isLoadingRBAC ?? false,
   };
 
   const contentType =
@@ -215,7 +241,7 @@ function setupEditViewState(
     id: overrides.isCreatingEntry ? undefined : (overrides.documentId ?? 'page-doc-1'),
     isCreatingEntry: overrides.isCreatingEntry ?? false,
     isSingleType: overrides.isSingleType ?? false,
-    hasDraftAndPublish: true,
+    hasDraftAndPublish: overrides.hasDraftAndPublish ?? true,
     isLoading: false,
     contentType,
     components: (overrides.components ?? V5_COMPONENTS) as Record<string, unknown>,
@@ -1094,5 +1120,222 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
       window.dispatchEvent(new StorageEvent('storage', { key: null }));
     });
     expect(screen.getByText(/Empty clipboard/i)).toBeInTheDocument();
+  });
+
+  it('disables Paste Latest and Paste modal action on the Published tab with en/tr reason, keeps Copy/History/JSON export working, and blocks programmatic paste', async () => {
+    const user = userEvent.setup();
+    const { onChangeSpy, addFieldRowSpy } = setupEditViewState({
+      activeTab: 'published',
+      disabled: true,
+      values: {
+        title: 'Published Page',
+        locale: 'en',
+        sections: [{ __component: 'sections.hero', __temp_key__: 'a0', title: 'Live Hero' }],
+      },
+    });
+    seedHistory([makeClip({ clipId: 'clip-pub-1', previewLabel: 'Hero to Paste' })]);
+
+    // 1. English UI on Published tab
+    const { unmount } = renderPanel({
+      locale: 'en',
+      activeTab: 'published',
+      documentId: 'page-doc-1',
+    });
+
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByText(/Published tab/i)).toBeInTheDocument();
+
+    // Copy remains enabled and works
+    const copyBtn = screen.getByRole('button', { name: /Copy Component/i });
+    expect(copyBtn).toBeEnabled();
+
+    // Clipboard History browsing & JSON export remain available, while Paste into Form is disabled
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Hero to Paste')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Paste into Form/i })).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('button', { name: /Export JSON/i }));
+    expect(
+      (within(dialog).getByLabelText(/Exported Clipboard Item JSON/i) as HTMLTextAreaElement).value,
+    ).toContain('clip-pub-1');
+    unmount();
+
+    // 2. Turkish reason on Published tab
+    const trView = renderPanel({
+      locale: 'tr',
+      activeTab: 'published',
+      documentId: 'page-doc-1',
+    });
+    expect(screen.getByText(/Yayınlanan sekmesinde yapıştırma kullanılamaz/i)).toBeInTheDocument();
+    trView.unmount();
+
+    // 3. Programmatic paste() and pasteLatest() cannot mutate form state on Published tab
+    let latestHook!: ReturnType<typeof useComponentCopier>;
+    function HeadlessProbe() {
+      latestHook = useComponentCopier({
+        panelProps: {
+          activeTab: 'published',
+          collectionType: 'collection-types',
+          documentId: 'page-doc-1',
+          model: 'api::page.page',
+        },
+      });
+      return null;
+    }
+    render(
+      <IntlProvider locale="en" messages={prefixTranslations(enTranslations)}>
+        <HeadlessProbe />
+      </IntlProvider>,
+    );
+
+    const pasteRes = await act(async () => latestHook.paste({ slotName: 'sections' }));
+    const pasteLatestRes = await act(async () => latestHook.pasteLatest());
+    expect(pasteRes.ok).toBe(false);
+    expect(pasteLatestRes.ok).toBe(false);
+    expect(onChangeSpy).not.toHaveBeenCalled();
+    expect(addFieldRowSpy).not.toHaveBeenCalled();
+    expect(currentFormState.values['sections']).toHaveLength(1);
+  });
+
+  it('enforces Document RBAC (canUpdate / canCreate) for existing vs new unsaved entries and form-disabled state', async () => {
+    const user = userEvent.setup();
+    seedHistory([makeClip({ clipId: 'clip-rbac-1', previewLabel: 'RBAC Hero' })]);
+
+    // 1. Existing Target Entry with canUpdate = false (even if canCreate = true): Paste disabled, Copy & History work
+    const readOnlySpies = setupEditViewState({
+      activeTab: 'draft',
+      canCreate: true,
+      canUpdate: false,
+      values: {
+        title: 'Locked Page',
+        locale: 'en',
+        sections: [{ __component: 'sections.hero', __temp_key__: 'a0', title: 'Existing' }],
+      },
+    });
+
+    const view1 = renderPanel({ locale: 'en', activeTab: 'draft', documentId: 'page-doc-1' });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Copy Component/i })).toBeEnabled();
+    expect(screen.getByText(/do not have permission to edit/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const dialog1 = await screen.findByRole('dialog');
+    expect(within(dialog1).getByText('RBAC Hero')).toBeInTheDocument();
+    expect(within(dialog1).getByRole('button', { name: /Paste into Form/i })).toBeDisabled();
+    view1.unmount();
+
+    // Turkish permission reason
+    const view1Tr = renderPanel({ locale: 'tr', activeTab: 'draft', documentId: 'page-doc-1' });
+    expect(screen.getByText(/düzenleme yetkiniz olmadığı için yapıştırma kullanılamaz/i)).toBeInTheDocument();
+    view1Tr.unmount();
+
+    // Programmatic paste blocked when canUpdate = false
+    let hookRef!: ReturnType<typeof useComponentCopier>;
+    function Probe({ documentId }: { documentId?: string }) {
+      hookRef = useComponentCopier({
+        panelProps: {
+          activeTab: 'draft',
+          collectionType: 'collection-types',
+          documentId,
+          model: 'api::page.page',
+        },
+      });
+      return null;
+    }
+    const probe1 = render(
+      <IntlProvider locale="en" messages={prefixTranslations(enTranslations)}>
+        <Probe documentId="page-doc-1" />
+      </IntlProvider>,
+    );
+    const blocked = await act(async () => hookRef.pasteLatest());
+    expect(blocked.ok).toBe(false);
+    expect(readOnlySpies.addFieldRowSpy).not.toHaveBeenCalled();
+    probe1.unmount();
+
+    // 2. New, unsaved entry with canCreate = true, canUpdate = false: Paste IS allowed
+    // (Also covers real Strapi v5 where cmContext.isCreatingEntry is false when id is undefined)
+    const createSpies = setupEditViewState({
+      activeTab: 'draft',
+      isCreatingEntry: false,
+      canCreate: true,
+      canUpdate: false,
+      values: { title: '', locale: 'en', sections: [] },
+    });
+    currentCMContext.id = undefined;
+
+    const view2 = renderPanel({ locale: 'en', activeTab: 'draft', documentId: undefined });
+    expect(screen.queryByText(/do not have permission to edit/i)).not.toBeInTheDocument();
+    const pasteLatestBtn = screen.getByRole('button', { name: /Paste Latest/i });
+    expect(pasteLatestBtn).toBeEnabled();
+
+    await user.click(pasteLatestBtn);
+    await waitFor(() => {
+      expect(createSpies.addFieldRowSpy).toHaveBeenCalledTimes(1);
+    });
+    view2.unmount();
+
+    // 3. New, unsaved entry with canCreate = false, canUpdate = false: Paste disabled
+    setupEditViewState({
+      activeTab: 'draft',
+      isCreatingEntry: true,
+      canCreate: false,
+      canUpdate: false,
+      values: { title: '', locale: 'en', sections: [] },
+    });
+    const view3 = renderPanel({ locale: 'en', activeTab: 'draft', documentId: undefined });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByText(/do not have permission to edit/i)).toBeInTheDocument();
+    view3.unmount();
+
+    // 4. Form disabled on Draft tab even with canUpdate = true: Paste disabled with read-only reason
+    setupEditViewState({
+      activeTab: 'draft',
+      disabled: true,
+      canCreate: true,
+      canUpdate: true,
+    });
+    const view4 = renderPanel({ locale: 'en', activeTab: 'draft', documentId: 'page-doc-1' });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByText(/while this form is read-only/i)).toBeInTheDocument();
+    view4.unmount();
+
+    // 5. Permissions still loading blocks Paste even if canUpdate/canCreate are true
+    setupEditViewState({
+      activeTab: 'draft',
+      canCreate: true,
+      canUpdate: true,
+      isLoadingRBAC: true,
+    });
+    const viewLoading = renderPanel({ locale: 'en', activeTab: 'draft', documentId: 'page-doc-1' });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    viewLoading.unmount();
+
+    // 6. Single type: not-yet-created checks canCreate; existing (document.documentId set) checks canUpdate
+    setupEditViewState({
+      activeTab: 'draft',
+      isSingleType: true,
+      canCreate: true,
+      canUpdate: false,
+      values: { title: '', locale: 'en', sections: [] },
+    });
+    currentCMContext.id = undefined;
+    const viewSingleNew = renderPanel({
+      locale: 'en',
+      activeTab: 'draft',
+      documentId: undefined,
+      document: undefined,
+    });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeEnabled();
+    viewSingleNew.unmount();
+
+    const viewSingleExisting = renderPanel({
+      locale: 'en',
+      activeTab: 'draft',
+      documentId: undefined,
+      document: { documentId: 'single-doc-1', locale: 'en' },
+    });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    viewSingleExisting.unmount();
   });
 });

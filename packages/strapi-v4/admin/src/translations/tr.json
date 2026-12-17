@@ -6,6 +6,7 @@
   "panel.pasteLatestButton": "Son Kopyalananı Yapıştır",
   "panel.pasteButton": "Yapıştır / Pano…",
   "panel.copyDisabledTooltip": "Bileşen kopyalamadan önce bu kaydı kaydedin.",
+  "panel.pasteDisabledNoPermission": "Bu Hedef Kaydı düzenleme yetkiniz olmadığı için yapıştırma kullanılamaz.",
   "panel.dirtyHint": "Kaydedilmemiş değişiklikler var — Kopyalama veritabanındaki son kaydedilmiş sürümü okur.",
   "panel.pasteWarningsTitle": "{count} uyarı ile yapıştırıldı",
   "panel.dismissWarnings": "Uyarıları kapat",

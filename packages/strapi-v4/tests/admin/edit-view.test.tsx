@@ -20,6 +20,8 @@ const mockEditViewState = {
   slug: 'api::page.page',
   isCreatingEntry: false,
   isSingleType: false,
+  createActionAllowedFields: undefined as string[] | undefined,
+  updateActionAllowedFields: undefined as string[] | undefined,
   onChange: vi.fn(),
 };
 
@@ -32,13 +34,20 @@ const mockFetchClient = {
 
 const mockToggleNotification = vi.fn();
 
+const mockRBACState = {
+  allowedActions: { canCreate: true, canUpdate: true },
+  isLoading: false,
+};
+
 vi.mock('@strapi/helper-plugin', () => ({
   useCMEditViewDataManager: () => mockEditViewState,
   useFetchClient: () => mockFetchClient,
   useNotification: () => mockToggleNotification,
+  useRBAC: () => mockRBACState,
 }));
 
 import adminPlugin from '../../admin/src/index';
+import { useComponentCopier } from '../../admin/src/hooks/useComponentCopier';
 import enMessages from '../../admin/src/translations/en.json';
 import trMessages from '../../admin/src/translations/tr.json';
 
@@ -53,6 +62,12 @@ function prefixMessages(raw: Record<string, string>, pluginId = 'component-copie
 function setupEditViewContext(options: {
   modelUid?: 'api::page.page' | 'api::landing.landing';
   isCreatingEntry?: boolean;
+  isSingleType?: boolean;
+  createActionAllowedFields?: string[];
+  updateActionAllowedFields?: string[];
+  canCreate?: boolean;
+  canUpdate?: boolean;
+  isLoadingRBAC?: boolean;
   modifiedData?: Record<string, unknown>;
   initialData?: Record<string, unknown>;
 }) {
@@ -73,7 +88,14 @@ function setupEditViewContext(options: {
     components: fixtures.components as unknown as Record<string, Record<string, unknown>>,
   };
   mockEditViewState.isCreatingEntry = options.isCreatingEntry ?? false;
-  mockEditViewState.isSingleType = false;
+  mockEditViewState.isSingleType = options.isSingleType ?? false;
+  mockEditViewState.createActionAllowedFields = options.createActionAllowedFields;
+  mockEditViewState.updateActionAllowedFields = options.updateActionAllowedFields;
+  mockRBACState.allowedActions = {
+    canCreate: options.canCreate ?? true,
+    canUpdate: options.canUpdate ?? true,
+  };
+  mockRBACState.isLoading = options.isLoadingRBAC ?? false;
   mockEditViewState.modifiedData = options.modifiedData ?? {};
   mockEditViewState.initialData = options.initialData ?? structuredClone(mockEditViewState.modifiedData);
   mockEditViewState.onChange = vi.fn((event: { target: { name: string; value: unknown } }) => {
@@ -487,5 +509,242 @@ describe('Strapi v4 Admin Seam 3 — Variant A Edit View & Form-State Injection'
     expect(alert).toHaveTextContent(/sections\.hero/i);
     expect(within(dialog).getByRole('button', { name: /^Paste Component$/i })).toBeDisabled();
     expect(mockEditViewState.onChange).not.toHaveBeenCalled();
+  });
+
+  it('disables Paste on read-only v4 forms (no update permission), allows create-only on new unsaved entries, keeps Copy/History/JSON export working, and guards programmatic paste', async () => {
+    const user = userEvent.setup();
+
+    const heroClip: ClipboardItemV1 = {
+      schemaVersion: 1,
+      clipId: 'clip-v4-ro-1',
+      copiedAt: '2026-12-17T12:00:00.000Z',
+      strapiMajor: 4,
+      sourceOrigin: window.location.origin,
+      sourceModelUid: 'api::page.page',
+      sourceSlot: 'contentSections',
+      sourceSlotKind: 'dynamiczone',
+      sourceLocale: 'en',
+      componentUid: 'sections.hero',
+      previewLabel: 'Locked Hero',
+      counts: { nested: 0, media: 0, relations: 0 },
+      data: { heading: 'Locked Hero' },
+      externalRefs: [],
+    };
+    window.localStorage.setItem(
+      'strapi-plugin-component-copier:history:v1',
+      JSON.stringify([heroClip]),
+    );
+
+    // 1. Existing Target Entry where editor cannot update (updateActionAllowedFields = [])
+    setupEditViewContext({
+      isCreatingEntry: false,
+      createActionAllowedFields: ['shortName', 'contentSections'],
+      updateActionAllowedFields: [],
+      modifiedData: {
+        id: 10,
+        shortName: 'Read-Only Page',
+        contentSections: [{ id: 1, __component: 'sections.hero', heading: 'Original' }],
+      },
+    });
+
+    const view1 = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Copy Component/i })).toBeEnabled();
+    expect(screen.getByText(/do not have permission to edit/i)).toBeInTheDocument();
+
+    // Clipboard History browsing & JSON export keep working while Paste Component is disabled
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const dialog1 = screen.getByRole('dialog');
+    expect(within(dialog1).getByText('Locked Hero')).toBeInTheDocument();
+    expect(within(dialog1).getByRole('button', { name: /^Paste Component$/i })).toBeDisabled();
+
+    await user.click(within(dialog1).getByRole('tab', { name: /JSON Exchange/i }));
+    expect(
+      (within(dialog1).getByLabelText(/Export Clipboard Item JSON/i) as HTMLTextAreaElement).value,
+    ).toContain('clip-v4-ro-1');
+    view1.unmount();
+
+    // Turkish reason
+    const view1Tr = renderPanel('tr');
+    expect(screen.getByText(/düzenleme yetkiniz olmadığı için yapıştırma kullanılamaz/i)).toBeInTheDocument();
+    view1Tr.unmount();
+
+    // Programmatic pasteSelected() and pasteLatest() cannot mutate form state
+    let hookRef!: ReturnType<typeof useComponentCopier>;
+    function Probe() {
+      hookRef = useComponentCopier();
+      return null;
+    }
+    const probe = render(
+      <IntlProvider locale="en" messages={prefixMessages(enMessages)}>
+        <Probe />
+      </IntlProvider>,
+    );
+    const res1 = await hookRef.pasteSelected({ slotName: 'contentSections' });
+    const res2 = await hookRef.pasteLatest();
+    expect(res1.ok).toBe(false);
+    expect(res2.ok).toBe(false);
+    expect(mockEditViewState.onChange).not.toHaveBeenCalled();
+    probe.unmount();
+
+    // 2. Create-only user on a new, unsaved entry CAN paste
+    setupEditViewContext({
+      isCreatingEntry: true,
+      createActionAllowedFields: ['shortName', 'contentSections'],
+      updateActionAllowedFields: [],
+      modifiedData: { shortName: '', contentSections: [] },
+    });
+
+    const view2 = renderPanel('en');
+    expect(screen.queryByText(/do not have permission to edit/i)).not.toBeInTheDocument();
+    const pasteLatestBtn = screen.getByRole('button', { name: /Paste Latest/i });
+    expect(pasteLatestBtn).toBeEnabled();
+
+    await user.click(pasteLatestBtn);
+    await waitFor(() => {
+      expect(mockEditViewState.onChange).toHaveBeenCalledTimes(1);
+    });
+    view2.unmount();
+
+    // 3. New, unsaved entry with no create permission: Paste disabled
+    setupEditViewContext({
+      isCreatingEntry: true,
+      createActionAllowedFields: [],
+      updateActionAllowedFields: [],
+      modifiedData: { shortName: '', contentSections: [] },
+    });
+    const view3 = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByText(/do not have permission to edit/i)).toBeInTheDocument();
+    view3.unmount();
+
+    // 4. Existing Target Entry WITH update permission: Paste enabled, no read-only reason
+    setupEditViewContext({
+      isCreatingEntry: false,
+      createActionAllowedFields: [],
+      updateActionAllowedFields: ['shortName', 'contentSections'],
+      modifiedData: { id: 10, shortName: 'Editable Page', contentSections: [] },
+    });
+    const view4 = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeEnabled();
+    expect(screen.queryByText(/do not have permission to edit/i)).not.toBeInTheDocument();
+    view4.unmount();
+  });
+
+  it('refuses Paste on v4 when conditional RBAC denies update/create despite non-empty allowedFields, while permissions are loading, and on single types without update', async () => {
+    const user = userEvent.setup();
+
+    const heroClip: ClipboardItemV1 = {
+      schemaVersion: 1,
+      clipId: 'clip-v4-cond-1',
+      copiedAt: '2026-12-17T12:00:00.000Z',
+      strapiMajor: 4,
+      sourceOrigin: window.location.origin,
+      sourceModelUid: 'api::page.page',
+      sourceSlot: 'contentSections',
+      sourceSlotKind: 'dynamiczone',
+      sourceLocale: 'en',
+      componentUid: 'sections.hero',
+      previewLabel: 'Conditional Hero',
+      counts: { nested: 0, media: 0, relations: 0 },
+      data: { heading: 'Conditional Hero' },
+      externalRefs: [],
+    };
+    window.localStorage.setItem(
+      'strapi-plugin-component-copier:history:v1',
+      JSON.stringify([heroClip]),
+    );
+
+    // 1. Conditional update permission (e.g. admin::is-creator) evaluated to false while updateActionAllowedFields is non-empty
+    setupEditViewContext({
+      isCreatingEntry: false,
+      canUpdate: false,
+      canCreate: true,
+      updateActionAllowedFields: ['shortName', 'contentSections'],
+      createActionAllowedFields: ['shortName', 'contentSections'],
+      modifiedData: { id: 42, shortName: 'Other Author Page', contentSections: [] },
+    });
+
+    const viewCondUpdate = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByText(/do not have permission to edit/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const dialogCond = screen.getByRole('dialog');
+    expect(within(dialogCond).getByRole('button', { name: /^Paste Component$/i })).toBeDisabled();
+    viewCondUpdate.unmount();
+
+    // Hook paste functions also refuse when conditional update is false
+    let hookRef!: ReturnType<typeof useComponentCopier>;
+    function Probe() {
+      hookRef = useComponentCopier();
+      return null;
+    }
+    const probe = render(
+      <IntlProvider locale="en" messages={prefixMessages(enMessages)}>
+        <Probe />
+      </IntlProvider>,
+    );
+    const res1 = await hookRef.pasteSelected({ slotName: 'contentSections' });
+    const res2 = await hookRef.pasteLatest();
+    expect(res1.ok).toBe(false);
+    expect(res2.ok).toBe(false);
+    expect(mockEditViewState.onChange).not.toHaveBeenCalled();
+    probe.unmount();
+
+    // 2. Conditional create permission evaluated to false on a new entry despite non-empty createActionAllowedFields
+    setupEditViewContext({
+      isCreatingEntry: true,
+      canCreate: false,
+      canUpdate: false,
+      createActionAllowedFields: ['shortName', 'contentSections'],
+      updateActionAllowedFields: [],
+      modifiedData: { shortName: '', contentSections: [] },
+    });
+    const viewCondCreate = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    expect(screen.getByText(/do not have permission to edit/i)).toBeInTheDocument();
+    viewCondCreate.unmount();
+
+    // 3. Permissions still loading blocks Paste even if allowedActions are truthy
+    setupEditViewContext({
+      isCreatingEntry: false,
+      canUpdate: true,
+      canCreate: true,
+      isLoadingRBAC: true,
+      updateActionAllowedFields: ['shortName', 'contentSections'],
+      modifiedData: { id: 42, shortName: 'Loading Page', contentSections: [] },
+    });
+    const viewLoading = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    viewLoading.unmount();
+
+    // 4. Single type in Strapi v4: isCreatingEntry is always false (even before first save), so create-only role cannot save/paste
+    setupEditViewContext({
+      isSingleType: true,
+      isCreatingEntry: false,
+      canCreate: true,
+      canUpdate: false,
+      createActionAllowedFields: ['shortName', 'contentSections'],
+      updateActionAllowedFields: [],
+      modifiedData: { shortName: '', contentSections: [] },
+    });
+    const viewSingleCreateOnly = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    viewSingleCreateOnly.unmount();
+
+    // Single type with update permission CAN paste
+    setupEditViewContext({
+      isSingleType: true,
+      isCreatingEntry: false,
+      canCreate: false,
+      canUpdate: true,
+      createActionAllowedFields: [],
+      updateActionAllowedFields: ['shortName', 'contentSections'],
+      modifiedData: { shortName: '', contentSections: [] },
+    });
+    const viewSingleUpdate = renderPanel('en');
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeEnabled();
+    viewSingleUpdate.unmount();
   });
 });

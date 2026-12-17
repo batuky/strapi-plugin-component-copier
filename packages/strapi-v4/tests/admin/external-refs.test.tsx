@@ -35,6 +35,10 @@ vi.mock('@strapi/helper-plugin', () => ({
   useCMEditViewDataManager: () => mockEditViewState,
   useFetchClient: () => mockFetchClient,
   useNotification: () => mockToggleNotification,
+  useRBAC: () => ({
+    allowedActions: { canCreate: true, canUpdate: true },
+    isLoading: false,
+  }),
 }));
 
 import adminPlugin from '../../admin/src/index';

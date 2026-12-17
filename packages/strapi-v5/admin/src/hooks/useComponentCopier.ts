@@ -25,6 +25,7 @@ import {
 } from '@strapi-plugin-component-copier/core';
 import {
   unstable_useContentManagerContext,
+  useDocumentRBAC,
   useFetchClient,
   useForm,
   useNotification,
@@ -68,6 +69,17 @@ export interface TargetSlotExistingItem {
   label: string;
 }
 
+export type PasteDisabledReason = 'PUBLISHED_TAB' | 'NO_PERMISSION' | 'FORM_DISABLED';
+
+export interface PasteAvailability {
+  canPaste: boolean;
+  disabledReason: PasteDisabledReason | null;
+}
+
+export type AdminPasteOutcome =
+  | PasteOutcome
+  | { ok: false; reason: 'READ_ONLY_FORM'; error: string };
+
 export function useComponentCopier(options: UseComponentCopierOptions) {
   const { panelProps, storage, currentOrigin } = options;
   const hasExplicitMaxHistory = options.maxHistoryItems !== undefined;
@@ -89,9 +101,13 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
 
   // Narrow useForm selectors to avoid unnecessary sidebar re-renders on unrelated keystrokes
   const modified = useForm('ComponentCopier', (state) => state.modified);
+  const formDisabled = useForm('ComponentCopier', (state) => state.disabled);
   const getValues = useForm('ComponentCopier', (state) => state.getValues);
   const onChange = useForm('ComponentCopier', (state) => state.onChange);
   const addFieldRow = useForm('ComponentCopier', (state) => state.addFieldRow);
+  const canCreate = useDocumentRBAC('ComponentCopier', (state) => state.canCreate);
+  const canUpdate = useDocumentRBAC('ComponentCopier', (state) => state.canUpdate);
+  const isLoadingRBAC = useDocumentRBAC('ComponentCopier', (state) => state.isLoading);
 
   const resolvedOrigin = currentOrigin ?? getDefaultOrigin();
   const modelUid = panelProps.model || cmContext.model || cmContext.slug || '';
@@ -101,6 +117,47 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     panelProps.activeTab === 'draft' || panelProps.activeTab === 'published'
       ? panelProps.activeTab
       : undefined;
+
+  const hasDraftAndPublish = cmContext.hasDraftAndPublish ?? true;
+  const hasPersistedDocument = Boolean(documentId || panelProps.document?.['documentId']);
+  const isNewUnsavedEntry = isCreatingEntry || !hasPersistedDocument;
+  const hasWritePermission = !isLoadingRBAC && (isNewUnsavedEntry ? canCreate : canUpdate);
+
+  const pasteAvailability: PasteAvailability = React.useMemo(() => {
+    if (!hasWritePermission) {
+      return { canPaste: false, disabledReason: 'NO_PERMISSION' };
+    }
+    if (hasDraftAndPublish && activeStatus === 'published') {
+      return { canPaste: false, disabledReason: 'PUBLISHED_TAB' };
+    }
+    if (formDisabled) {
+      return { canPaste: false, disabledReason: 'FORM_DISABLED' };
+    }
+    return { canPaste: true, disabledReason: null };
+  }, [hasWritePermission, hasDraftAndPublish, activeStatus, formDisabled]);
+
+  const pasteDisabledMessage = React.useMemo(() => {
+    if (pasteAvailability.disabledReason === 'PUBLISHED_TAB') {
+      return intl.formatMessage({
+        id: getTranslation('panel.pasteDisabledPublished'),
+        defaultMessage: 'Paste is unavailable on the Published tab. Switch to Draft to edit.',
+      });
+    }
+    if (pasteAvailability.disabledReason === 'NO_PERMISSION') {
+      return intl.formatMessage({
+        id: getTranslation('panel.pasteDisabledNoPermission'),
+        defaultMessage:
+          'Paste is unavailable because you do not have permission to edit this Target Entry.',
+      });
+    }
+    if (pasteAvailability.disabledReason === 'FORM_DISABLED') {
+      return intl.formatMessage({
+        id: getTranslation('panel.pasteDisabledReadOnly'),
+        defaultMessage: 'Paste is unavailable while this form is read-only.',
+      });
+    }
+    return null;
+  }, [intl, pasteAvailability.disabledReason]);
 
   const schemaData = React.useMemo(
     () => buildSchemaFromCMContext(modelUid, cmContext.contentType, cmContext.components),
@@ -140,6 +197,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   const contextRef = React.useRef<{
     getEntryContext: () => CopierEntryContext;
     documentId: string | undefined;
+    canPaste: boolean;
+    pasteDisabledMessage: string | null;
     get: typeof get;
     post: typeof post;
     onChange: typeof onChange;
@@ -156,6 +215,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       slotValues: readCurrentSlotValues(),
     }),
     documentId,
+    canPaste: pasteAvailability.canPaste,
+    pasteDisabledMessage,
     get,
     post,
     onChange,
@@ -174,6 +235,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       slotValues: readCurrentSlotValues(),
     }),
     documentId,
+    canPaste: pasteAvailability.canPaste,
+    pasteDisabledMessage,
     get,
     post,
     onChange,
@@ -242,6 +305,9 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
         });
       },
       onInjectPaste(payload: PreparedPastePayload) {
+        if (!contextRef.current.canPaste) {
+          return;
+        }
         if (payload.slotKind === 'single') {
           contextRef.current.onChange(payload.slotName, payload.insertedItem);
         } else if (typeof contextRef.current.addFieldRow === 'function') {
@@ -416,7 +482,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   );
 
   const notifyPasteOutcome = React.useCallback(
-    (outcome: PasteOutcome) => {
+    (outcome: AdminPasteOutcome) => {
       if (outcome.ok) {
         const { payload } = outcome;
         toggleNotification({
@@ -458,7 +524,18 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   );
 
   const paste = React.useCallback(
-    async (overrides?: PasteOverrides): Promise<PasteOutcome> => {
+    async (overrides?: PasteOverrides): Promise<AdminPasteOutcome> => {
+      if (!contextRef.current.canPaste) {
+        const blocked: AdminPasteOutcome = {
+          ok: false,
+          reason: 'READ_ONLY_FORM',
+          error:
+            contextRef.current.pasteDisabledMessage ??
+            'Paste is unavailable while this form is read-only.',
+        };
+        notifyPasteOutcome(blocked);
+        return blocked;
+      }
       const outcome = await controller.paste(overrides);
       notifyPasteOutcome(outcome);
       return outcome;
@@ -466,7 +543,18 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     [controller, notifyPasteOutcome],
   );
 
-  const pasteLatest = React.useCallback(async (): Promise<PasteOutcome> => {
+  const pasteLatest = React.useCallback(async (): Promise<AdminPasteOutcome> => {
+    if (!contextRef.current.canPaste) {
+      const blocked: AdminPasteOutcome = {
+        ok: false,
+        reason: 'READ_ONLY_FORM',
+        error:
+          contextRef.current.pasteDisabledMessage ??
+          'Paste is unavailable while this form is read-only.',
+      };
+      notifyPasteOutcome(blocked);
+      return blocked;
+    }
     ensureConfigLoaded();
     const outcome = await controller.pasteLatest();
     if (shouldFallbackToPasteModal(outcome)) {
@@ -519,6 +607,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     state,
     maxHistoryItems: state.maxHistoryItems,
     copyAvailability,
+    pasteAvailability,
+    pasteDisabledMessage,
     sourceSlots,
     selectedClip,
     compatibleSlots,
