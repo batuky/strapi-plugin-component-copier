@@ -243,32 +243,79 @@ function extractIdInFilter(filters: Record<string, unknown> | undefined): Array<
   return null;
 }
 
+function projectFieldsAndRelations(
+  raw: Record<string, unknown>,
+  fields: unknown,
+  populate: unknown,
+): Record<string, unknown> {
+  const clone = structuredClone(raw);
+  const wantsCreatedBy = requestsCreatedBy(populate);
+
+  if (Array.isArray(fields)) {
+    const allowed = new Set<string>(fields.filter((f): f is string => typeof f === 'string'));
+    const projected: Record<string, unknown> = {};
+    for (const key of allowed) {
+      if (key in clone) {
+        projected[key] = clone[key];
+      }
+    }
+    if ('createdBy' in clone && wantsCreatedBy) {
+      projected['createdBy'] = clone['createdBy'];
+    }
+    if ('localizations' in clone) {
+      const locPop =
+        typeof populate === 'object' && populate !== null && !Array.isArray(populate)
+          ? (populate as Record<string, unknown>)['localizations']
+          : undefined;
+      if (locPop && Array.isArray(clone['localizations'])) {
+        const locFields =
+          typeof locPop === 'object' && locPop !== null
+            ? (locPop as Record<string, unknown>)['fields']
+            : undefined;
+        const locInnerPop =
+          typeof locPop === 'object' && locPop !== null
+            ? (locPop as Record<string, unknown>)['populate']
+            : undefined;
+        projected['localizations'] = clone['localizations'].map((loc) =>
+          typeof loc === 'object' && loc !== null
+            ? projectFieldsAndRelations(loc as Record<string, unknown>, locFields, locInnerPop)
+            : loc,
+        );
+      }
+    }
+    return projected;
+  }
+
+  if ('createdBy' in clone && !wantsCreatedBy) {
+    delete clone['createdBy'];
+  }
+  if (Array.isArray(clone['localizations'])) {
+    const locPop =
+      typeof populate === 'object' && populate !== null && !Array.isArray(populate)
+        ? (populate as Record<string, unknown>)['localizations']
+        : undefined;
+    const locFields =
+      typeof locPop === 'object' && locPop !== null
+        ? (locPop as Record<string, unknown>)['fields']
+        : undefined;
+    const locInnerPop =
+      typeof locPop === 'object' && locPop !== null
+        ? (locPop as Record<string, unknown>)['populate']
+        : undefined;
+    clone['localizations'] = clone['localizations'].map((loc) =>
+      typeof loc === 'object' && loc !== null
+        ? projectFieldsAndRelations(loc as Record<string, unknown>, locFields, locInnerPop)
+        : loc,
+    );
+  }
+  return clone;
+}
+
 function projectEntryForPopulate(
   raw: Record<string, unknown>,
   params: Record<string, unknown>,
 ): Record<string, unknown> {
-  const clone = structuredClone(raw);
-  if ('createdBy' in clone && !requestsCreatedBy(params['populate'])) {
-    delete clone['createdBy'];
-  }
-  if (Array.isArray(clone['localizations'])) {
-    const populate = params['populate'];
-    const locPopulate =
-      typeof populate === 'object' && populate !== null && !Array.isArray(populate)
-        ? (populate as Record<string, unknown>)['localizations']
-        : undefined;
-    const locInnerPopulate =
-      typeof locPopulate === 'object' && locPopulate !== null
-        ? (locPopulate as Record<string, unknown>)['populate']
-        : undefined;
-    const wantsLocCreatedBy = requestsCreatedBy(locInnerPopulate);
-    for (const loc of clone['localizations']) {
-      if (typeof loc === 'object' && loc !== null && 'createdBy' in loc && !wantsLocCreatedBy) {
-        delete (loc as Record<string, unknown>)['createdBy'];
-      }
-    }
-  }
-  return clone;
+  return projectFieldsAndRelations(raw, params['fields'], params['populate']);
 }
 
 export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = {}) {

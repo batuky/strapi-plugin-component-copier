@@ -614,5 +614,64 @@ describe('Strapi v5 copy endpoint (port contract + smoke)', () => {
       expect(otherCtx.status).toBe(403);
       expect(JSON.stringify(otherCtx.body)).not.toContain('Secret Single Type SEO');
     });
+
+    it('loads root scalar condition fields naturally during Copy (no root fields restriction) without leaking them', async () => {
+      const fake = createFakeStrapi({
+        sanitizedQueryRead: (query) => ({
+          ...query,
+          filters: { $and: [{ visibility: { $eq: 'public' } }] },
+        }),
+        canReadEntity: (entity) => entity['visibility'] === 'public',
+        documents: {
+          'api::page.page': [
+            {
+              id: 10,
+              documentId: 'page-pub',
+              locale: 'en',
+              status: 'draft',
+              visibility: 'public',
+              sections: [{ id: 1, __component: 'sections.hero', heading: 'Public Hero' }],
+            },
+            {
+              id: 11,
+              documentId: 'page-int',
+              locale: 'en',
+              status: 'draft',
+              visibility: 'internal',
+              sections: [{ id: 2, __component: 'sections.hero', heading: 'Internal Hero' }],
+            },
+          ],
+        },
+      });
+      const ctrl = controllerFor(fake);
+
+      const okCtx = createFakeCtx({
+        modelUid: 'api::page.page',
+        documentId: 'page-pub',
+        locale: 'en',
+        status: 'draft',
+        slotName: 'sections',
+        slotKind: 'dynamiczone',
+        index: 0,
+        sourceOrigin: 'https://cms.example.com',
+      });
+      await ctrl.copy(okCtx as never);
+      expect(okCtx.status).toBe(200);
+      expect(fake.findOneCalls[0]!.params['fields']).toBeUndefined();
+      expect(JSON.stringify(okCtx.body)).not.toContain('visibility');
+
+      const deniedCtx = createFakeCtx({
+        modelUid: 'api::page.page',
+        documentId: 'page-int',
+        locale: 'en',
+        status: 'draft',
+        slotName: 'sections',
+        slotKind: 'dynamiczone',
+        index: 0,
+        sourceOrigin: 'https://cms.example.com',
+      });
+      await ctrl.copy(deniedCtx as never);
+      expect(deniedCtx.status).toBe(403);
+    });
   });
 });

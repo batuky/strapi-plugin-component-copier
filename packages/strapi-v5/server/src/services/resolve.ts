@@ -203,13 +203,11 @@ export function createV5ResolvePort(
       });
       const merged = mergePermissionQuery({
         permissionQuery,
+        ownFields: buildMinimalRelationFields(mainFieldName, hasDraftAndPublish, localized),
         modelAttributes: targetSchema.attributes,
         registry,
       });
-      const rows = await docsApi.findMany({
-        ...merged.query,
-        fields: buildMinimalRelationFields(mainFieldName, hasDraftAndPublish, localized),
-      });
+      const rows = await docsApi.findMany(merged.query);
 
       for (const row of rows) {
         if (!isPlainObject(row) || checker.cannot.read(row)) {
@@ -243,13 +241,11 @@ export function createV5ResolvePort(
       });
       const mergedSource = mergePermissionQuery({
         permissionQuery: sourceQuery,
+        ownFields: ['id', 'documentId'],
         modelAttributes: targetSchema.attributes,
         registry,
       });
-      const sourceRows = await docsApi.findMany({
-        ...mergedSource.query,
-        fields: ['id', 'documentId'],
-      });
+      const sourceRows = await docsApi.findMany(mergedSource.query);
       for (const row of sourceRows) {
         if (!isPlainObject(row) || checker.cannot.read(row)) {
           continue;

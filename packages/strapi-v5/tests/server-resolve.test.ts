@@ -706,6 +706,131 @@ describe('Strapi v5 resolve port', () => {
       expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
       expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
     });
+
+    it('loads root scalar condition fields for main lookup, target-locale lookup, and source-locale check, and strips them before the response', async () => {
+      const scalarRules: Pick<FakeResolveStrapiOptions, 'sanitizedQueryRead' | 'canReadEntity'> = {
+        sanitizedQueryRead: (_uid, query) => ({
+          ...query,
+          filters: query['filters']
+            ? { $and: [query['filters'], { visibility: { $eq: 'public' } }] }
+            : { $and: [{ visibility: { $eq: 'public' } }] },
+        }),
+        canReadEntity: (_uid, entity) => entity['visibility'] === 'public',
+      };
+
+      // Main lookup (non-localized)
+      const mainFake = createFakeStrapi({
+        ...scalarRules,
+        documents: {
+          'api::category.category': [
+            { id: 1, documentId: 'cat-pub', name: 'Public Cat', visibility: 'public' },
+            { id: 2, documentId: 'cat-int', name: 'Internal Cat', visibility: 'internal' },
+          ],
+        },
+      });
+      const mainCtrl = serverPlugin.controllers.copier({ strapi: mainFake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+      const mainCtx = createFakeCtx({
+        targetModelUid: 'api::page.page',
+        sourceLocale: null,
+        targetLocale: null,
+        externalRefs: [
+          {
+            kind: 'relation',
+            path: 'categories',
+            targetUid: 'api::category.category',
+            relationType: 'oneToMany',
+            isLocalizedTarget: false,
+            items: [
+              { id: 1, documentId: 'cat-pub' },
+              { id: 2, documentId: 'cat-int' },
+            ],
+          },
+        ],
+      });
+
+      await mainCtrl.resolve(mainCtx);
+
+      expect(mainCtx.status).toBe(200);
+      const mainBody = mainCtx.body as {
+        resolvedRefs: Array<{ items: unknown[] }>;
+        warnings: Array<{ code: string }>;
+      };
+      expect(mainBody.resolvedRefs).toEqual([
+        expect.objectContaining({
+          kind: 'relation',
+          path: 'categories',
+          items: [{ id: 1, documentId: 'cat-pub', mainField: 'Public Cat' }],
+        }),
+      ]);
+      expect(mainBody.warnings.map((w) => w.code)).toEqual(['MISSING_RELATION_TARGET']);
+      expect(JSON.stringify(mainCtx.body)).not.toContain('visibility');
+
+      // Target-locale lookup + source-locale check behind MISSING_LOCALE_TARGET
+      const locFake = createFakeStrapi({
+        ...scalarRules,
+        documents: {
+          'api::article.article': [
+            { id: 10, documentId: 'art-pub-both', title: 'Public EN', locale: 'en', status: 'draft', publishedAt: null, visibility: 'public' },
+            { id: 110, documentId: 'art-pub-both', title: 'Public TR', locale: 'tr', status: 'draft', publishedAt: null, visibility: 'public' },
+            { id: 11, documentId: 'art-pub-en-only', title: 'Public EN Only', locale: 'en', status: 'draft', publishedAt: null, visibility: 'public' },
+            { id: 12, documentId: 'art-int-en-only', title: 'Internal EN Only', locale: 'en', status: 'draft', publishedAt: null, visibility: 'internal' },
+          ],
+        },
+      });
+      const locCtrl = serverPlugin.controllers.copier({ strapi: locFake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+      const locCtx = createFakeCtx({
+        targetModelUid: 'api::page.page',
+        sourceLocale: 'en',
+        targetLocale: 'tr',
+        targetStatus: 'draft',
+        externalRefs: [
+          {
+            kind: 'relation',
+            path: 'featuredArticles',
+            targetUid: 'api::article.article',
+            relationType: 'oneToMany',
+            isLocalizedTarget: true,
+            items: [
+              { id: 10, documentId: 'art-pub-both' },
+              { id: 11, documentId: 'art-pub-en-only' },
+              { id: 12, documentId: 'art-int-en-only' },
+            ],
+          },
+        ],
+      });
+
+      await locCtrl.resolve(locCtx);
+
+      expect(locCtx.status).toBe(200);
+      const locBody = locCtx.body as {
+        resolvedRefs: Array<{ items: unknown[] }>;
+        warnings: Array<{ code: string }>;
+      };
+      expect(locBody.resolvedRefs).toEqual([
+        expect.objectContaining({
+          kind: 'relation',
+          path: 'featuredArticles',
+          items: [
+            {
+              id: 110,
+              documentId: 'art-pub-both',
+              mainField: 'Public TR',
+              publishedAt: null,
+              locale: 'tr',
+            },
+          ],
+        }),
+      ]);
+      expect(locBody.warnings.map((w) => w.code).sort()).toEqual([
+        'MISSING_LOCALE_TARGET',
+        'MISSING_RELATION_TARGET',
+      ]);
+      expect(JSON.stringify(locCtx.body)).not.toContain('visibility');
+    });
   });
 });
 

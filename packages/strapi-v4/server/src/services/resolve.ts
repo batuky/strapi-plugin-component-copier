@@ -228,13 +228,14 @@ export function createV4ResolvePort(
       const modelAttributes = registry.contentTypes[targetUid]?.attributes;
       const permOnly = mergePermissionQuery({
         permissionQuery,
+        ownFields: fields,
         ...(modelAttributes ? { modelAttributes } : {}),
         registry,
       });
       const ownPopulate = targetLocale
         ? {
             localizations: {
-              fields,
+              fields: permOnly.fields ?? fields,
               ...(permOnly.populate !== undefined ? { populate: permOnly.populate } : {}),
             },
           }
@@ -243,6 +244,7 @@ export function createV4ResolvePort(
         ? mergePermissionQuery({
             permissionQuery,
             ownPopulate,
+            ownFields: fields,
             ...(modelAttributes ? { modelAttributes } : {}),
             registry,
           })
@@ -258,7 +260,6 @@ export function createV4ResolvePort(
 
       const rawRows = await strapi.entityService.findMany(targetUid, {
         ...merged.query,
-        fields,
         ...(localized ? { locale: 'all' } : {}),
       });
 
