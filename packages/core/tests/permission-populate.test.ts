@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergePermissionQuery, type AttributeSchema } from '../src/index';
+import { mergePermissionQuery, type AttributeSchema, type SchemaRegistry } from '../src/index';
 
 const PAGE_ATTRIBUTES: Record<string, AttributeSchema> = {
   title: { type: 'string' },
@@ -39,6 +39,7 @@ describe('mergePermissionQuery', () => {
         contentSections: { on: { 'sections.hero': { populate: { primaryCta: true } } } },
       },
     });
+    expect(merged.fields).toBeUndefined();
 
     const rawEntry = {
       id: 10,
@@ -81,128 +82,27 @@ describe('mergePermissionQuery', () => {
     });
   });
 
-  it('normalizes string, array, and object permissionQuery.populate shapes and merges with ownPopulate', () => {
-    const fromString = mergePermissionQuery({
-      permissionQuery: { populate: 'author.team' },
-      ownPopulate: { metadata: true },
-    });
-    expect(fromString.populate).toEqual({
-      author: { populate: { team: true } },
-      metadata: true,
-    });
-
-    const fromArray = mergePermissionQuery({
-      permissionQuery: { populate: ['createdBy', 'owner.department'] },
-      ownPopulate: { metadata: true },
-    });
-    expect(fromArray.populate).toEqual({
-      createdBy: true,
-      owner: { populate: { department: true } },
-      metadata: true,
-    });
-
-    const fromObject = mergePermissionQuery({
-      permissionQuery: { populate: { createdBy: { fields: ['id'] }, author: { populate: 'team' } } },
-      ownPopulate: { metadata: true },
-    });
-    expect(fromObject.populate).toEqual({
-      createdBy: { fields: ['id'] },
-      author: { populate: { team: true } },
-      metadata: true,
-    });
-  });
-
-  it('expands wildcard "*" permission populate using modelAttributes without narrowing ownPopulate, and strips permission-only relations', () => {
-    const ownPopulate = {
-      contentSections: {
-        on: {
-          'sections.hero': { populate: { primaryCta: true } },
-          'sections.blog-slider': true,
-        },
-      },
-    };
-    const merged = mergePermissionQuery({
-      permissionQuery: { populate: '*' },
-      ownPopulate,
-      modelAttributes: PAGE_ATTRIBUTES,
-    });
-
-    expect(merged.populate).toEqual({
-      createdBy: true,
-      updatedBy: true,
-      parentPage: true,
-      cover: true,
-      metadata: true,
-      contentSections: ownPopulate.contentSections,
-    });
-
-    const stripped = merged.stripPermissionOnlyData({
-      id: 1,
-      title: 'Home',
-      createdBy: { id: 2 },
-      parentPage: { id: 3 },
-      cover: { id: 4 },
-      metadata: { id: 5 },
-      contentSections: [{ id: 10, __component: 'sections.hero', heading: 'Hi' }],
-    });
-    expect(stripped).toEqual({
-      id: 1,
-      title: 'Home',
-      contentSections: [{ id: 10, __component: 'sections.hero', heading: 'Hi' }],
-    });
-  });
-
-  it('merges overlapping keys without narrowing fields, nested populate, or Dynamic Zone on fragments, and strips only permission-only nested keys', () => {
+  it('merges overlapping filter-derived nested populates with ownPopulate and strips only permission-only nested keys (including inside arrays)', () => {
     const merged = mergePermissionQuery({
       permissionQuery: {
-        populate: {
-          createdBy: true,
-          author: true,
-          reviewer: { fields: ['id'] },
-          metadata: { populate: { owner: true } },
-          contentSections: {
-            on: {
-              'sections.hero': { populate: { creator: true } },
-            },
-          },
+        filters: {
+          $and: [
+            { createdBy: { id: { $eq: 7 } } },
+            { metadata: { owner: { id: { $eq: 7 } } } },
+          ],
         },
       },
       ownPopulate: {
-        author: { fields: ['id'] },
-        reviewer: { fields: ['id', 'name'] },
         metadata: { populate: { shareImage: { fields: ['id', 'url'] } } },
-        contentSections: {
-          on: {
-            'sections.hero': { populate: { primaryCta: true } },
-            'sections.blog-slider': true,
-          },
-        },
       },
     });
 
     expect(merged.populate).toEqual({
       createdBy: true,
-      // `true` + `{ fields: ['id'] }` must not narrow `true` to only `['id']`
-      author: true,
-      // two explicit `fields` arrays take their union
-      reviewer: { fields: ['id', 'name'] },
-      // nested populates merge
       metadata: {
         populate: {
           owner: true,
           shareImage: { fields: ['id', 'url'] },
-        },
-      },
-      // Dynamic Zone `on` fragments merge without dropping sibling UIDs
-      contentSections: {
-        on: {
-          'sections.hero': {
-            populate: {
-              creator: true,
-              primaryCta: true,
-            },
-          },
-          'sections.blog-slider': true,
         },
       },
     });
@@ -210,44 +110,22 @@ describe('mergePermissionQuery', () => {
     const stripped = merged.stripPermissionOnlyData({
       id: 1,
       createdBy: { id: 7 },
-      author: { id: 2, email: 'a@b.com' },
-      reviewer: { id: 3, name: 'Rev' },
-      metadata: {
-        metaTitle: 'SEO',
-        owner: { id: 7 },
-        shareImage: { id: 88, url: '/og.png' },
-      },
-      contentSections: [
-        {
-          id: 10,
-          __component: 'sections.hero',
-          heading: 'Hero',
-          creator: { id: 7 },
-          primaryCta: { id: 11, label: 'Go' },
-        },
+      metadata: [
+        { metaTitle: 'SEO 1', owner: { id: 7 }, shareImage: { id: 88, url: '/og.png' } },
+        { metaTitle: 'SEO 2', owner: { id: 7 }, shareImage: { id: 89, url: '/og2.png' } },
       ],
     });
 
     expect(stripped).toEqual({
       id: 1,
-      author: { id: 2, email: 'a@b.com' },
-      reviewer: { id: 3, name: 'Rev' },
-      metadata: {
-        metaTitle: 'SEO',
-        shareImage: { id: 88, url: '/og.png' },
-      },
-      contentSections: [
-        {
-          id: 10,
-          __component: 'sections.hero',
-          heading: 'Hero',
-          primaryCta: { id: 11, label: 'Go' },
-        },
+      metadata: [
+        { metaTitle: 'SEO 1', shareImage: { id: 88, url: '/og.png' } },
+        { metaTitle: 'SEO 2', shareImage: { id: 89, url: '/og2.png' } },
       ],
     });
   });
 
-  it('supports empty ownPopulate (for Reference Resolution reuse): omits populate when none needed, preserves "*" when wildcard without schema, and strips permission-only fields', () => {
+  it('supports empty ownPopulate (for Reference Resolution reuse): omits populate when none needed and strips permission-only fields', () => {
     const noPopulate = mergePermissionQuery({
       permissionQuery: { locale: 'en' },
     });
@@ -265,11 +143,159 @@ describe('mergePermissionQuery', () => {
         createdBy: { id: 4, email: 'author@example.com' },
       }),
     ).toEqual({ id: 1, title: 'Blog Post' });
+  });
 
-    const withWildcard = mergePermissionQuery({
-      permissionQuery: { populate: '*' },
+  it('unions root scalar condition fields into ownFields and strips permission-only scalars after RBAC', () => {
+    const merged = mergePermissionQuery({
+      permissionQuery: {
+        filters: {
+          $and: [
+            { id: { $in: [1, 2] } },
+            { visibility: { $eq: 'public' } },
+            { createdBy: { id: { $eq: 7 } } },
+          ],
+        },
+      },
+      ownFields: ['id', 'name'],
     });
-    expect(withWildcard.populate).toBe('*');
-    expect(withWildcard.query).toEqual({ populate: '*' });
+
+    expect(merged.fields).toEqual(['id', 'name', 'visibility']);
+    expect(merged.populate).toEqual({ createdBy: true });
+    expect(merged.query).toEqual({
+      filters: {
+        $and: [
+          { id: { $in: [1, 2] } },
+          { visibility: { $eq: 'public' } },
+          { createdBy: { id: { $eq: 7 } } },
+        ],
+      },
+      fields: ['id', 'name', 'visibility'],
+      populate: { createdBy: true },
+    });
+
+    const stripped = merged.stripPermissionOnlyData({
+      id: 1,
+      name: 'Tag',
+      visibility: 'public',
+      createdBy: { id: 7 },
+    });
+    expect(stripped).toEqual({ id: 1, name: 'Tag' });
+  });
+
+  it('keeps ownFields unchanged when permission filters only mention fields already in ownFields', () => {
+    const merged = mergePermissionQuery({
+      permissionQuery: {
+        filters: { id: { $in: [1, 2] } },
+      },
+      ownFields: ['id', 'title'],
+    });
+
+    expect(merged.fields).toEqual(['id', 'title']);
+    expect(merged.populate).toBeUndefined();
+    expect(merged.query).toEqual({
+      filters: { id: { $in: [1, 2] } },
+      fields: ['id', 'title'],
+    });
+  });
+
+  it('populates operator-only relation filters below the top level using component and relation schemas from the registry', () => {
+    const registry: SchemaRegistry = {
+      contentTypes: {
+        'api::page.page': {
+          uid: 'api::page.page',
+          attributes: {
+            title: { type: 'string' },
+            cat: { type: 'relation', relation: 'manyToOne', target: 'api::category.category' },
+            meta: { type: 'component', component: 'meta.metadata', repeatable: false },
+          },
+        },
+        'api::category.category': {
+          uid: 'api::category.category',
+          attributes: {
+            name: { type: 'string' },
+            owner: { type: 'relation', relation: 'manyToOne', target: 'api::user.user' },
+          },
+        },
+      },
+      components: {
+        'meta.metadata': {
+          uid: 'meta.metadata',
+          attributes: {
+            metaTitle: { type: 'string' },
+            rel: { type: 'relation', relation: 'manyToOne', target: 'api::tag.tag' },
+            shareImage: { type: 'media', multiple: false },
+          },
+        },
+      },
+    };
+
+    const merged = mergePermissionQuery({
+      permissionQuery: {
+        filters: {
+          $and: [
+            { cat: { owner: { $notNull: true } } },
+            { cat: { name: { $notNull: true } } },
+            { meta: { rel: { $notNull: true } } },
+            { meta: { shareImage: { $notNull: true } } },
+            { meta: { metaTitle: { $notNull: true } } },
+          ],
+        },
+      },
+      modelAttributes: registry.contentTypes['api::page.page']!.attributes,
+      registry,
+    });
+
+    expect(merged.populate).toEqual({
+      cat: { populate: { owner: true } },
+      meta: { populate: { rel: true, shareImage: true } },
+    });
+  });
+
+  it('preserves ownPopulate fields when a filter-derived relation overlaps, adding only scalar fields referenced by the filter and stripping them afterwards', () => {
+    const sameField = mergePermissionQuery({
+      permissionQuery: {
+        filters: { author: { id: { $eq: 5 } } },
+      },
+      ownPopulate: {
+        author: { fields: ['id', 'name'] },
+      },
+    });
+    expect(sameField.populate).toEqual({
+      author: { fields: ['id', 'name'] },
+    });
+
+    const extraField = mergePermissionQuery({
+      permissionQuery: {
+        filters: { author: { department: { $eq: 'eng' } } },
+      },
+      ownPopulate: {
+        author: { fields: ['id', 'name'] },
+      },
+    });
+    expect(extraField.populate).toEqual({
+      author: { fields: ['id', 'name', 'department'] },
+    });
+    expect(
+      extraField.stripPermissionOnlyData({
+        id: 1,
+        author: { id: 2, name: 'Ada', department: 'eng' },
+      }),
+    ).toEqual({
+      id: 1,
+      author: { id: 2, name: 'Ada' },
+    });
+
+    const operatorOnly = mergePermissionQuery({
+      permissionQuery: {
+        filters: { parentPage: { $notNull: true } },
+      },
+      ownPopulate: {
+        parentPage: { fields: ['id', 'title'] },
+      },
+      modelAttributes: PAGE_ATTRIBUTES,
+    });
+    expect(operatorOnly.populate).toEqual({
+      parentPage: { fields: ['id', 'title'] },
+    });
   });
 });

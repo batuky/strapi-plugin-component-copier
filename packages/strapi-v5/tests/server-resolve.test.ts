@@ -15,8 +15,50 @@ interface FakeResolveStrapiOptions {
   uploadFiles?: Record<string, unknown>[];
   canReadModel?: boolean | ((modelUid: string) => boolean);
   canReadEntity?: (modelUid: string, entity: Record<string, unknown>) => boolean;
+  sanitizedQueryRead?: (
+    modelUid: string,
+    query: Record<string, unknown>,
+  ) => Record<string, unknown>;
   sanitizeOutput?: (modelUid: string, entity: Record<string, unknown>) => Record<string, unknown>;
   componentConfigurations?: Record<string, Record<string, unknown>>;
+}
+
+function requestsCreatedBy(populate: unknown): boolean {
+  if (populate === '*' || populate === 'createdBy') {
+    return true;
+  }
+  if (Array.isArray(populate)) {
+    return populate.some((item) => item === '*' || item === 'createdBy');
+  }
+  if (typeof populate === 'object' && populate !== null) {
+    const val = (populate as Record<string, unknown>)['createdBy'];
+    return val !== undefined && val !== false && val !== null;
+  }
+  return false;
+}
+
+function extractInFilter<T>(
+  filters: Record<string, unknown> | undefined,
+  key: 'documentId' | 'id',
+): T[] | null {
+  if (!filters) {
+    return null;
+  }
+  const direct = filters[key] as { $in?: T[] } | undefined;
+  if (direct && Array.isArray(direct.$in)) {
+    return direct.$in;
+  }
+  if (Array.isArray(filters['$and'])) {
+    for (const branch of filters['$and']) {
+      if (typeof branch === 'object' && branch !== null) {
+        const found = extractInFilter<T>(branch as Record<string, unknown>, key);
+        if (found) {
+          return found;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
@@ -25,6 +67,7 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
     uploadFiles = [],
     canReadModel = true,
     canReadEntity = () => true,
+    sanitizedQueryRead = (_uid, query) => query,
     sanitizeOutput = (_uid, entity) => entity,
     componentConfigurations = {},
   } = options;
@@ -53,7 +96,7 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
       sanitizedQuery: {
         read: async (query: Record<string, unknown>) => {
           sanitizedQueryCalls.push({ model, query });
-          return query;
+          return sanitizedQueryRead(model, query);
         },
       },
       sanitizeOutput: async (entity: Record<string, unknown>) => sanitizeOutput(model, entity),
@@ -142,11 +185,12 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
         docFindManyCalls.push({ uid, params });
         const list = documents[uid] ?? [];
         const filters = (params['filters'] ?? {}) as Record<string, unknown>;
-        const docIdFilter = filters['documentId'] as { $in?: string[] } | undefined;
-        const idFilter = filters['id'] as { $in?: number[] } | undefined;
-        const allowedDocIds = Array.isArray(docIdFilter?.$in) ? new Set(docIdFilter.$in) : null;
-        const allowedIds = Array.isArray(idFilter?.$in) ? new Set(idFilter.$in) : null;
+        const docIdIn = extractInFilter<string>(filters, 'documentId');
+        const idIn = extractInFilter<number>(filters, 'id');
+        const allowedDocIds = docIdIn ? new Set(docIdIn) : null;
+        const allowedIds = idIn ? new Set(idIn) : null;
         const fields = Array.isArray(params['fields']) ? (params['fields'] as string[]) : null;
+        const includeCreatedBy = requestsCreatedBy(params['populate']);
 
         return list
           .filter((doc) => {
@@ -162,13 +206,20 @@ function createFakeStrapi(options: FakeResolveStrapiOptions = {}) {
           })
           .map((doc) => {
             if (!fields) {
-              return { ...doc };
+              const clone = structuredClone(doc);
+              if ('createdBy' in clone && !includeCreatedBy) {
+                delete clone['createdBy'];
+              }
+              return clone;
             }
             const projected: Record<string, unknown> = {};
             for (const field of fields) {
               if (field in doc) {
                 projected[field] = doc[field];
               }
+            }
+            if ('createdBy' in doc && includeCreatedBy) {
+              projected['createdBy'] = structuredClone(doc['createdBy']);
             }
             // Preserve ownerId if present for row-level RBAC evaluation on the entity
             if ('ownerId' in doc) {
@@ -465,6 +516,320 @@ describe('Strapi v5 resolve port', () => {
 
       expect(Object.keys(lookup.found)).toEqual(['art-localized']);
       expect(fake.docFindManyCalls).toHaveLength(1);
+    });
+  });
+
+  describe('row-level read conditions (Author "Is creator")', () => {
+    const authorRules: Pick<FakeResolveStrapiOptions, 'sanitizedQueryRead' | 'canReadEntity'> = {
+      sanitizedQueryRead: (_uid, query) => ({
+        ...query,
+        filters: query['filters']
+          ? { $and: [query['filters'], { createdBy: { id: { $eq: 7 } } }] }
+          : { $and: [{ createdBy: { id: { $eq: 7 } } }] },
+      }),
+      canReadEntity: (_uid, entity) =>
+        (entity['createdBy'] as { id?: number } | undefined)?.id === 7,
+    };
+
+    it('keeps Relation Targets created by the Author, drops unreadable ones with a warning, and never leaks createdBy', async () => {
+      const fake = createFakeStrapi({
+        ...authorRules,
+        documents: {
+          'api::category.category': [
+            { id: 1, documentId: 'cat-own-1', name: 'Own Cat 1', createdBy: { id: 7, email: 'author@example.com' } },
+            { id: 2, documentId: 'cat-own-2', name: 'Own Cat 2', createdBy: { id: 7, email: 'author@example.com' } },
+            { id: 3, documentId: 'cat-other', name: 'Other Cat', createdBy: { id: 99, email: 'other@example.com' } },
+          ],
+        },
+      });
+      const controller = serverPlugin.controllers.copier({ strapi: fake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+      const ctx = createFakeCtx({
+        targetModelUid: 'api::page.page',
+        sourceLocale: null,
+        targetLocale: null,
+        externalRefs: [
+          {
+            kind: 'relation',
+            path: 'categories',
+            targetUid: 'api::category.category',
+            relationType: 'oneToMany',
+            isLocalizedTarget: false,
+            items: [
+              { id: 1, documentId: 'cat-own-1' },
+              { id: 2, documentId: 'cat-own-2' },
+              { id: 3, documentId: 'cat-other' },
+            ],
+          },
+        ],
+      });
+
+      await controller.resolve(ctx);
+
+      expect(ctx.status).toBe(200);
+      const body = ctx.body as {
+        resolvedRefs: Array<{ items: unknown[] }>;
+        warnings: Array<{ code: string }>;
+      };
+      expect(body.resolvedRefs).toEqual([
+        expect.objectContaining({
+          kind: 'relation',
+          path: 'categories',
+          items: [
+            { id: 1, documentId: 'cat-own-1', mainField: 'Own Cat 1' },
+            { id: 2, documentId: 'cat-own-2', mainField: 'Own Cat 2' },
+          ],
+        }),
+      ]);
+      expect(body.warnings.map((w) => w.code)).toEqual(['MISSING_RELATION_TARGET']);
+      expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
+      expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
+    });
+
+    it('applies row-level read conditions to target-locale counterparts and the source-locale check behind MISSING_LOCALE_TARGET', async () => {
+      const fake = createFakeStrapi({
+        ...authorRules,
+        documents: {
+          'api::article.article': [
+            {
+              id: 10,
+              documentId: 'art-own-both',
+              title: 'Own EN',
+              locale: 'en',
+              status: 'draft',
+              publishedAt: null,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+            {
+              id: 110,
+              documentId: 'art-own-both',
+              title: 'Own TR',
+              locale: 'tr',
+              status: 'draft',
+              publishedAt: null,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+            // Own in EN, missing TR -> must report MISSING_LOCALE_TARGET (proves source-locale check populated createdBy)
+            {
+              id: 11,
+              documentId: 'art-own-en-only',
+              title: 'Own EN Only',
+              locale: 'en',
+              status: 'draft',
+              publishedAt: null,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+            // Own in EN, TR created by someone else -> must report MISSING_LOCALE_TARGET
+            {
+              id: 12,
+              documentId: 'art-own-en-other-tr',
+              title: 'Own EN Other TR',
+              locale: 'en',
+              status: 'draft',
+              publishedAt: null,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+            {
+              id: 112,
+              documentId: 'art-own-en-other-tr',
+              title: 'Other TR',
+              locale: 'tr',
+              status: 'draft',
+              publishedAt: null,
+              createdBy: { id: 99, email: 'other@example.com' },
+            },
+            // Created by someone else in EN, no TR -> dropped as MISSING_RELATION_TARGET (never disclosed as missing localization)
+            {
+              id: 13,
+              documentId: 'art-other-en',
+              title: 'Other EN',
+              locale: 'en',
+              status: 'draft',
+              publishedAt: null,
+              createdBy: { id: 99, email: 'other@example.com' },
+            },
+          ],
+        },
+      });
+      const controller = serverPlugin.controllers.copier({ strapi: fake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+      const ctx = createFakeCtx({
+        targetModelUid: 'api::page.page',
+        sourceLocale: 'en',
+        targetLocale: 'tr',
+        targetStatus: 'draft',
+        externalRefs: [
+          {
+            kind: 'relation',
+            path: 'featuredArticles',
+            targetUid: 'api::article.article',
+            relationType: 'oneToMany',
+            isLocalizedTarget: true,
+            items: [
+              { id: 10, documentId: 'art-own-both' },
+              { id: 11, documentId: 'art-own-en-only' },
+              { id: 12, documentId: 'art-own-en-other-tr' },
+              { id: 13, documentId: 'art-other-en' },
+            ],
+          },
+        ],
+      });
+
+      await controller.resolve(ctx);
+
+      expect(ctx.status).toBe(200);
+      const body = ctx.body as {
+        resolvedRefs: Array<{ items: unknown[] }>;
+        warnings: Array<{ code: string }>;
+      };
+      expect(body.resolvedRefs).toEqual([
+        expect.objectContaining({
+          kind: 'relation',
+          path: 'featuredArticles',
+          items: [
+            {
+              id: 110,
+              documentId: 'art-own-both',
+              mainField: 'Own TR',
+              publishedAt: null,
+              locale: 'tr',
+            },
+          ],
+        }),
+      ]);
+      expect(body.warnings.map((w) => w.code).sort()).toEqual([
+        'MISSING_LOCALE_TARGET',
+        'MISSING_RELATION_TARGET',
+      ]);
+      expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
+      expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
+    });
+
+    it('loads root scalar condition fields for main lookup, target-locale lookup, and source-locale check, and strips them before the response', async () => {
+      const scalarRules: Pick<FakeResolveStrapiOptions, 'sanitizedQueryRead' | 'canReadEntity'> = {
+        sanitizedQueryRead: (_uid, query) => ({
+          ...query,
+          filters: query['filters']
+            ? { $and: [query['filters'], { visibility: { $eq: 'public' } }] }
+            : { $and: [{ visibility: { $eq: 'public' } }] },
+        }),
+        canReadEntity: (_uid, entity) => entity['visibility'] === 'public',
+      };
+
+      // Main lookup (non-localized)
+      const mainFake = createFakeStrapi({
+        ...scalarRules,
+        documents: {
+          'api::category.category': [
+            { id: 1, documentId: 'cat-pub', name: 'Public Cat', visibility: 'public' },
+            { id: 2, documentId: 'cat-int', name: 'Internal Cat', visibility: 'internal' },
+          ],
+        },
+      });
+      const mainCtrl = serverPlugin.controllers.copier({ strapi: mainFake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+      const mainCtx = createFakeCtx({
+        targetModelUid: 'api::page.page',
+        sourceLocale: null,
+        targetLocale: null,
+        externalRefs: [
+          {
+            kind: 'relation',
+            path: 'categories',
+            targetUid: 'api::category.category',
+            relationType: 'oneToMany',
+            isLocalizedTarget: false,
+            items: [
+              { id: 1, documentId: 'cat-pub' },
+              { id: 2, documentId: 'cat-int' },
+            ],
+          },
+        ],
+      });
+
+      await mainCtrl.resolve(mainCtx);
+
+      expect(mainCtx.status).toBe(200);
+      const mainBody = mainCtx.body as {
+        resolvedRefs: Array<{ items: unknown[] }>;
+        warnings: Array<{ code: string }>;
+      };
+      expect(mainBody.resolvedRefs).toEqual([
+        expect.objectContaining({
+          kind: 'relation',
+          path: 'categories',
+          items: [{ id: 1, documentId: 'cat-pub', mainField: 'Public Cat' }],
+        }),
+      ]);
+      expect(mainBody.warnings.map((w) => w.code)).toEqual(['MISSING_RELATION_TARGET']);
+      expect(JSON.stringify(mainCtx.body)).not.toContain('visibility');
+
+      // Target-locale lookup + source-locale check behind MISSING_LOCALE_TARGET
+      const locFake = createFakeStrapi({
+        ...scalarRules,
+        documents: {
+          'api::article.article': [
+            { id: 10, documentId: 'art-pub-both', title: 'Public EN', locale: 'en', status: 'draft', publishedAt: null, visibility: 'public' },
+            { id: 110, documentId: 'art-pub-both', title: 'Public TR', locale: 'tr', status: 'draft', publishedAt: null, visibility: 'public' },
+            { id: 11, documentId: 'art-pub-en-only', title: 'Public EN Only', locale: 'en', status: 'draft', publishedAt: null, visibility: 'public' },
+            { id: 12, documentId: 'art-int-en-only', title: 'Internal EN Only', locale: 'en', status: 'draft', publishedAt: null, visibility: 'internal' },
+          ],
+        },
+      });
+      const locCtrl = serverPlugin.controllers.copier({ strapi: locFake.strapi as never }) as unknown as {
+        resolve: (ctx: unknown) => Promise<void>;
+      };
+      const locCtx = createFakeCtx({
+        targetModelUid: 'api::page.page',
+        sourceLocale: 'en',
+        targetLocale: 'tr',
+        targetStatus: 'draft',
+        externalRefs: [
+          {
+            kind: 'relation',
+            path: 'featuredArticles',
+            targetUid: 'api::article.article',
+            relationType: 'oneToMany',
+            isLocalizedTarget: true,
+            items: [
+              { id: 10, documentId: 'art-pub-both' },
+              { id: 11, documentId: 'art-pub-en-only' },
+              { id: 12, documentId: 'art-int-en-only' },
+            ],
+          },
+        ],
+      });
+
+      await locCtrl.resolve(locCtx);
+
+      expect(locCtx.status).toBe(200);
+      const locBody = locCtx.body as {
+        resolvedRefs: Array<{ items: unknown[] }>;
+        warnings: Array<{ code: string }>;
+      };
+      expect(locBody.resolvedRefs).toEqual([
+        expect.objectContaining({
+          kind: 'relation',
+          path: 'featuredArticles',
+          items: [
+            {
+              id: 110,
+              documentId: 'art-pub-both',
+              mainField: 'Public TR',
+              publishedAt: null,
+              locale: 'tr',
+            },
+          ],
+        }),
+      ]);
+      expect(locBody.warnings.map((w) => w.code).sort()).toEqual([
+        'MISSING_LOCALE_TARGET',
+        'MISSING_RELATION_TARGET',
+      ]);
+      expect(JSON.stringify(locCtx.body)).not.toContain('visibility');
     });
   });
 });

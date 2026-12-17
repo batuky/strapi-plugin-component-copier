@@ -491,5 +491,34 @@ describe('Strapi v4 copy endpoint (port contract + smoke)', () => {
       expect(otherCtx.status).toBe(403);
       expect(JSON.stringify(otherCtx.body)).not.toContain('Secret Single Type Heading');
     });
+
+    it('loads root scalar condition fields naturally during Copy (no root fields restriction) without leaking them', async () => {
+      const runtime = createFakeStrapiV4Runtime({
+        permissions: {
+          sanitizedQueryRead: (query) => ({
+            ...query,
+            filters: { $and: [{ visibility: { $eq: 'public' } }] },
+          }),
+          canReadEntity: (entity) => entity['visibility'] === 'public',
+        },
+        entries: {
+          'api::page.page': {
+            10: { ...heroPage, visibility: 'public' },
+            11: { ...heroPage, id: 11, visibility: 'internal' },
+          },
+        },
+      });
+      const ctrl = mountController(runtime);
+
+      const okCtx = createFakeKoaContext(dzCopyBody({ entryId: 10 }));
+      await ctrl.copy(okCtx as never);
+      expect(okCtx.status).toBe(200);
+      expect(runtime.findOneCalls[0]!.params['fields']).toBeUndefined();
+      expect(JSON.stringify(okCtx.body)).not.toContain('visibility');
+
+      const deniedCtx = createFakeKoaContext(dzCopyBody({ entryId: 11 }));
+      await ctrl.copy(deniedCtx as never);
+      expect(deniedCtx.status).toBe(403);
+    });
   });
 });
