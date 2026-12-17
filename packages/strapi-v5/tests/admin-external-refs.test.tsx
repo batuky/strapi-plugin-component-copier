@@ -60,6 +60,10 @@ vi.mock('@strapi/strapi/admin', () => ({
     return selector(currentFormState);
   },
   unstable_useContentManagerContext: () => currentCMContext,
+  useDocumentRBAC: (
+    _consumerName: string,
+    selector: (state: { canCreate: boolean; canUpdate: boolean; isLoading: boolean }) => unknown,
+  ) => selector({ canCreate: true, canUpdate: true, isLoading: false }),
   useFetchClient: () => ({
     post: mockPost,
     get: vi.fn(),
@@ -91,6 +95,7 @@ function setupEditViewState(
     model?: string;
     documentId?: string;
     locale?: string;
+    hasDraftAndPublish?: boolean;
     values?: Record<string, unknown>;
   } = {},
 ) {
@@ -152,7 +157,7 @@ function setupEditViewState(
     id: overrides.documentId ?? 'page-target-1',
     isCreatingEntry: false,
     isSingleType: false,
-    hasDraftAndPublish: true,
+    hasDraftAndPublish: overrides.hasDraftAndPublish ?? true,
     isLoading: false,
     contentType: V5_CONTENT_TYPES[model] as unknown as Record<string, unknown>,
     components: V5_COMPONENTS as unknown as Record<string, unknown>,
@@ -645,7 +650,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       },
     });
 
-    renderPanel({ activeTab: 'published', documentId: 'page-tr-1', document: { locale: 'tr' } });
+    renderPanel({ activeTab: 'draft', documentId: 'page-tr-1', document: { locale: 'tr' } });
 
     await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
 
@@ -663,7 +668,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       componentUid: 'sections.showcase',
       sourceLocale: 'en',
       targetLocale: 'tr',
-      targetStatus: 'published',
+      targetStatus: 'draft',
       externalRefs: clip.externalRefs,
     });
 
@@ -832,5 +837,43 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
     renderPanel({ locale: 'tr', documentId: 'page-tr-2', document: { locale: 'tr' } });
     await user.click(screen.getByRole('button', { name: /Yapıştır \/ Pano/i }));
     expect(screen.getByText(/Farklı dilde yapıştırma/i)).toBeInTheDocument();
+  });
+
+  it('forwards targetStatus: published to POST /component-copier/resolve when pasting on a content type without Draft & Publish', async () => {
+    const user = userEvent.setup();
+    const { addFieldRowSpy } = setupEditViewState({
+      locale: 'en',
+      hasDraftAndPublish: false,
+    });
+    const clip = makeShowcaseClip({
+      clipId: 'clip-non-dp-published',
+      sourceLocale: 'en',
+      sourceStatus: 'published',
+    });
+    seedHistory([clip]);
+
+    mockPost.mockResolvedValueOnce({
+      data: {
+        resolvedRefs: [],
+        warnings: [],
+      },
+    });
+
+    renderPanel({ activeTab: 'published', documentId: 'page-non-dp-1', document: { locale: 'en' } });
+
+    await user.click(screen.getByRole('button', { name: /Paste Latest/i }));
+
+    await waitFor(() => {
+      expect(addFieldRowSpy).toHaveBeenCalledTimes(1);
+    });
+
+    expect(mockPost).toHaveBeenCalledWith('/component-copier/resolve', {
+      targetModelUid: 'api::page.page',
+      componentUid: 'sections.showcase',
+      sourceLocale: 'en',
+      targetLocale: 'en',
+      targetStatus: 'published',
+      externalRefs: clip.externalRefs,
+    });
   });
 });

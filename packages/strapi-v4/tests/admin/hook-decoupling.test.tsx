@@ -34,6 +34,10 @@ vi.mock('@strapi/helper-plugin', () => ({
   useCMEditViewDataManager: () => mockEditViewState,
   useFetchClient: () => mockFetchClient,
   useNotification: () => mockToggleNotification,
+  useRBAC: () => ({
+    allowedActions: { canCreate: true, canUpdate: true },
+    isLoading: false,
+  }),
 }));
 
 import { useComponentCopier } from '../../admin/src/hooks/useComponentCopier';

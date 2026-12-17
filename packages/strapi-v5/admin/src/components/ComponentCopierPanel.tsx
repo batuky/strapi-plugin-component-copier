@@ -18,7 +18,15 @@ export interface PanelDescription {
 function ComponentCopierPanelContent(props: EditViewPanelProps) {
   const { formatMessage } = useIntl();
   const copier = useComponentCopier({ panelProps: props });
-  const { state, copyAvailability, openCopyModal, openPasteModal, pasteLatest } = copier;
+  const {
+    state,
+    copyAvailability,
+    pasteAvailability,
+    pasteDisabledMessage,
+    openCopyModal,
+    openPasteModal,
+    pasteLatest,
+  } = copier;
 
   const copyDisabled = !copyAvailability.canCopy || state.busy !== 'idle';
   const latestClip = state.history[0] ?? null;
@@ -73,7 +81,7 @@ function ComponentCopierPanelContent(props: EditViewPanelProps) {
       <Button
         fullWidth
         variant="tertiary"
-        disabled={!latestClip || state.busy !== 'idle'}
+        disabled={!latestClip || !pasteAvailability.canPaste || state.busy !== 'idle'}
         onClick={() => void pasteLatest()}
       >
         {formatMessage({
@@ -81,6 +89,12 @@ function ComponentCopierPanelContent(props: EditViewPanelProps) {
           defaultMessage: 'Paste Latest',
         })}
       </Button>
+
+      {!pasteAvailability.canPaste && pasteDisabledMessage && (
+        <Typography variant="pi" textColor="neutral600" role="status">
+          {pasteDisabledMessage}
+        </Typography>
+      )}
 
       <Typography variant="pi" textColor="neutral600">
         {formatMessage(
