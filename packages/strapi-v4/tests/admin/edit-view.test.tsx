@@ -631,7 +631,7 @@ describe('Strapi v4 Admin Seam 3 — Variant A Edit View & Form-State Injection'
     view4.unmount();
   });
 
-  it('refuses Paste on v4 when conditional RBAC denies update/create despite non-empty allowedFields, while permissions are loading, and on single types without update', async () => {
+  it('refuses Paste on v4 when useRBAC denies update/create despite non-empty allowedFields, while permissions are loading, and on single types without update', async () => {
     const user = userEvent.setup();
 
     const heroClip: ClipboardItemV1 = {
@@ -655,7 +655,7 @@ describe('Strapi v4 Admin Seam 3 — Variant A Edit View & Form-State Injection'
       JSON.stringify([heroClip]),
     );
 
-    // 1. Conditional update permission (e.g. admin::is-creator) evaluated to false while updateActionAllowedFields is non-empty
+    // 1. useRBAC denies update while updateActionAllowedFields is non-empty
     setupEditViewContext({
       isCreatingEntry: false,
       canUpdate: false,
@@ -674,7 +674,7 @@ describe('Strapi v4 Admin Seam 3 — Variant A Edit View & Form-State Injection'
     expect(within(dialogCond).getByRole('button', { name: /^Paste Component$/i })).toBeDisabled();
     viewCondUpdate.unmount();
 
-    // Hook paste functions also refuse when conditional update is false
+    // Hook paste functions also refuse when update permission is false
     let hookRef!: ReturnType<typeof useComponentCopier>;
     function Probe() {
       hookRef = useComponentCopier();
@@ -692,7 +692,7 @@ describe('Strapi v4 Admin Seam 3 — Variant A Edit View & Form-State Injection'
     expect(mockEditViewState.onChange).not.toHaveBeenCalled();
     probe.unmount();
 
-    // 2. Conditional create permission evaluated to false on a new entry despite non-empty createActionAllowedFields
+    // 2. useRBAC denies create on a new entry despite non-empty createActionAllowedFields
     setupEditViewContext({
       isCreatingEntry: true,
       canCreate: false,
