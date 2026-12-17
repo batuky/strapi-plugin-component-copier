@@ -1,6 +1,7 @@
 export * from './types';
 export * from './utils';
 export * from './populate';
+export * from './permission-populate';
 export * from './sanitizer';
 export * from './clipboard';
 export * from './compatibility';

@@ -2,6 +2,7 @@ import {
   copySlotItem,
   DEFAULT_MAX_DEPTH,
   DEFAULT_MAX_HISTORY_ITEMS,
+  mergePermissionQuery,
   type CopyPort,
   type DocumentStatus,
   type SlotCopyResult,
@@ -57,6 +58,7 @@ export function createV5CopyPort(
   // Obtain the permission query BEFORE attaching server-built populate, so the query
   // sanitizer never sees (or rewrites) the populate tree.
   let permissionQuery: Promise<Record<string, unknown>> | undefined;
+  let stripPermissionOnlyData = <T extends Record<string, unknown>>(entry: T): T => entry;
   const readPermissionQuery = () =>
     (permissionQuery ??= permissionChecker.sanitizedQuery.read({
       ...(isLocalized && typeof locale === 'string' && locale.length > 0 ? { locale } : {}),
@@ -67,14 +69,21 @@ export function createV5CopyPort(
     strapiMajor: 5,
     registry,
     async fetchSourceEntry(populate) {
-      const query: Record<string, unknown> = { ...(await readPermissionQuery()), populate };
+      const merged = mergePermissionQuery({
+        permissionQuery: await readPermissionQuery(),
+        ownPopulate: populate,
+        ...(model?.attributes ? { modelAttributes: model.attributes } : {}),
+      });
+      stripPermissionOnlyData = merged.stripPermissionOnlyData;
+      const query = merged.query;
       const docs = strapi.documents(modelUid);
       return typeof documentId === 'string' && documentId.length > 0
         ? docs.findOne({ ...query, documentId })
         : docs.findFirst(query);
     },
     canReadEntry: (entry) => !permissionChecker.cannot.read(entry),
-    sanitizeOutput: (entry) => permissionChecker.sanitizeOutput(entry),
+    sanitizeOutput: async (entry) =>
+      stripPermissionOnlyData(await permissionChecker.sanitizeOutput(entry)),
     mainFieldFor: createV5MainFieldLookup(strapi),
     ...(sourceStatus !== undefined ? { sourceStatus } : {}),
   };
