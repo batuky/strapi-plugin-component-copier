@@ -10,6 +10,7 @@ import {
   type MediaAssetMetadata,
   type ReferenceResolutionResult,
   type RelationTargetRefItem,
+  type RelationTargetStatus,
   type ResolvePort,
 } from '@strapi-plugin-component-copier/core';
 import {
@@ -35,7 +36,166 @@ interface PermissionCheckerService {
   create: (params: { userAbility: unknown; model: string }) => StrapiPermissionChecker;
 }
 
+interface DocumentMetadataService {
+  getManyAvailableStatus?: (
+    uid: string,
+    documents: Array<Record<string, unknown>>,
+  ) => Promise<Record<string, unknown>[]>;
+  getStatus?: (
+    version: Record<string, unknown>,
+    otherDocumentStatuses?: Array<Record<string, unknown>>,
+  ) => unknown;
+}
+
 const UPLOAD_FILE_UID = 'plugin::upload.file';
+const AVAILABLE_STATUS_SCALAR_FIELDS = [
+  'id',
+  'documentId',
+  'locale',
+  'updatedAt',
+  'createdAt',
+  'publishedAt',
+] as const;
+
+function isRelationTargetStatus(value: unknown): value is RelationTargetStatus {
+  return value === 'draft' || value === 'published' || value === 'modified';
+}
+
+function getDocumentMetadataService(strapi: StrapiV5Runtime): DocumentMetadataService | null {
+  try {
+    const service = strapi.plugin('content-manager').service('document-metadata');
+    return isPlainObject(service) ? (service as DocumentMetadataService) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirrors Strapi v5 Content Manager's `document-metadata.getStatus`:
+ * compares the draft and published versions for the same documentId + locale.
+ */
+function computeDocumentStatus(
+  version: Record<string, unknown>,
+  otherDocumentStatuses?: Array<Record<string, unknown>>,
+): RelationTargetStatus {
+  let draftVersion: Record<string, unknown> | undefined;
+  let publishedVersion: Record<string, unknown> | undefined;
+  if (version['publishedAt']) {
+    publishedVersion = version;
+  } else {
+    draftVersion = version;
+  }
+
+  const otherVersion = otherDocumentStatuses?.[0];
+  if (otherVersion?.['publishedAt']) {
+    publishedVersion = otherVersion;
+  } else if (otherVersion) {
+    draftVersion = otherVersion;
+  }
+
+  if (!draftVersion) {
+    return 'published';
+  }
+  if (!publishedVersion) {
+    return 'draft';
+  }
+
+  const draftUpdatedAt = draftVersion['updatedAt']
+    ? new Date(String(draftVersion['updatedAt'])).getTime()
+    : 0;
+  const publishedUpdatedAt = publishedVersion['updatedAt']
+    ? new Date(String(publishedVersion['updatedAt'])).getTime()
+    : 0;
+  return draftUpdatedAt > publishedUpdatedAt ? 'modified' : 'published';
+}
+
+async function fetchAvailableStatusesFallback(
+  strapi: StrapiV5Runtime,
+  uid: string,
+  documents: Array<Record<string, unknown>>,
+): Promise<Record<string, unknown>[]> {
+  if (!documents.length || !strapi.db?.query) {
+    return [];
+  }
+  const isPublishedInput = documents[0]!['publishedAt'] !== null;
+  const locales = documents
+    .map((d) => d['locale'])
+    .filter((l): l is string => typeof l === 'string' && l.length > 0);
+  const where: Record<string, unknown> = {
+    documentId: {
+      $in: documents
+        .map((d) => d['documentId'])
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    },
+    publishedAt: {
+      $null: isPublishedInput,
+    },
+  };
+  if (locales.length === documents.length) {
+    where['locale'] = { $in: locales };
+  } else if (locales.length > 0) {
+    where['$or'] = [{ locale: { $in: locales } }, { locale: { $null: true } }];
+  }
+  return strapi.db.query(uid).findMany({
+    where,
+    select: [...AVAILABLE_STATUS_SCALAR_FIELDS],
+  });
+}
+
+async function attachPublicationStatuses(
+  strapi: StrapiV5Runtime,
+  targetUid: string,
+  surviving: Array<{ item: RelationTargetRefItem; version: Record<string, unknown> }>,
+): Promise<void> {
+  if (surviving.length === 0) {
+    return;
+  }
+
+  const documentMetadata = getDocumentMetadataService(strapi);
+  const docsWithDocumentId = surviving
+    .map((entry) => entry.version)
+    .filter(
+      (version) => typeof version['documentId'] === 'string' && version['documentId'].length > 0,
+    );
+
+  const counterparts =
+    docsWithDocumentId.length > 0
+      ? typeof documentMetadata?.getManyAvailableStatus === 'function'
+        ? await documentMetadata.getManyAvailableStatus(targetUid, docsWithDocumentId)
+        : await fetchAvailableStatusesFallback(strapi, targetUid, docsWithDocumentId)
+      : [];
+
+  const byDocumentId = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of counterparts) {
+    if (!isPlainObject(row) || typeof row['documentId'] !== 'string' || !row['documentId']) {
+      continue;
+    }
+    const existing = byDocumentId.get(row['documentId']);
+    if (existing) {
+      existing.push(row);
+    } else {
+      byDocumentId.set(row['documentId'], [row]);
+    }
+  }
+
+  for (const { item, version } of surviving) {
+    const docId = typeof version['documentId'] === 'string' ? version['documentId'] : undefined;
+    const candidates = docId ? (byDocumentId.get(docId) ?? []) : [];
+    const docLocale = version['locale'];
+    const availableStatuses =
+      typeof docLocale === 'string' && docLocale.length > 0
+        ? candidates.filter((candidate) => candidate['locale'] === docLocale)
+        : candidates;
+
+    const rawStatus =
+      typeof documentMetadata?.getStatus === 'function'
+        ? documentMetadata.getStatus(version, availableStatuses)
+        : computeDocumentStatus(version, availableStatuses);
+    if (isRelationTargetStatus(rawStatus)) {
+      item.status = rawStatus;
+    }
+  }
+}
 
 function canReadMediaAssets(
   permissionCheckerService: PermissionCheckerService,
@@ -68,9 +228,14 @@ function buildMinimalRelationFields(
     fields.push(mainFieldName);
   }
   if (hasDraftAndPublish) {
-    fields.push('publishedAt');
+    if (!fields.includes('publishedAt')) {
+      fields.push('publishedAt');
+    }
+    if (!fields.includes('updatedAt')) {
+      fields.push('updatedAt');
+    }
   }
-  if (isLocalized) {
+  if (isLocalized && !fields.includes('locale')) {
     fields.push('locale');
   }
   return fields;
@@ -190,7 +355,7 @@ export function createV5ResolvePort(
         return { found, missingLocalization };
       }
 
-      const hasDraftAndPublish = targetSchema.options?.draftAndPublish !== false;
+      const hasDraftAndPublish = targetSchema.options?.draftAndPublish === true;
       const lookupStatus = hasDraftAndPublish ? (status ?? 'draft') : undefined;
       // Without Locale Resolution, a target is looked up in the locale it was recorded in.
       const lookupLocale = localized ? (targetLocale ?? sourceLocale ?? undefined) : undefined;
@@ -209,6 +374,7 @@ export function createV5ResolvePort(
       });
       const rows = await docsApi.findMany(merged.query);
 
+      const surviving: Array<{ item: RelationTargetRefItem; version: Record<string, unknown> }> = [];
       for (const row of rows) {
         if (!isPlainObject(row) || checker.cannot.read(row)) {
           continue;
@@ -218,11 +384,26 @@ export function createV5ResolvePort(
         if (!item) {
           continue;
         }
+        if (hasDraftAndPublish) {
+          surviving.push({
+            item,
+            version: {
+              documentId: row['documentId'],
+              locale: row['locale'] ?? null,
+              publishedAt: row['publishedAt'] ?? null,
+              updatedAt: row['updatedAt'],
+            },
+          });
+        }
         if (useDocumentIds && item.documentId) {
           found[item.documentId] = item;
         } else if (item.id !== undefined) {
           found[String(item.id)] = item;
         }
+      }
+
+      if (hasDraftAndPublish && surviving.length > 0) {
+        await attachPublicationStatuses(strapi, targetUid, surviving);
       }
 
       if (targetLocale === null || !sourceLocale || !useDocumentIds) {

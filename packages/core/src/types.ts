@@ -4,6 +4,8 @@ export type StrapiMajor = 4 | 5;
 
 export type DocumentStatus = 'draft' | 'published';
 
+export type RelationTargetStatus = 'draft' | 'published' | 'modified';
+
 export type RelationType = 'oneToOne' | 'oneToMany' | 'manyToOne' | 'manyToMany';
 
 export interface BaseAttributeSchema {
@@ -142,6 +144,7 @@ export interface RelationTargetRefItem {
   mainField?: string;
   publishedAt?: string | null;
   locale?: string | null;
+  status?: RelationTargetStatus;
 }
 
 export interface ExternalRelationRef {

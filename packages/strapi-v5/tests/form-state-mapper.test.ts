@@ -147,4 +147,132 @@ describe('formatComponentForV5FormState (pure function)', () => {
       disconnect: [],
     });
   });
+
+  it('uses resolved status (published, draft, modified) even when publishedAt is null on the Draft tab', () => {
+    const formatted = formatComponentForV5FormState({
+      registry,
+      componentUid: 'sections.hero',
+      slotKind: 'dynamiczone',
+      data: { heading: 'Hero', featuredArticles: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredArticles',
+          targetUid: 'api::article.article',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          mainFieldName: 'title',
+          items: [
+            { id: 1, documentId: 'art-pub', mainField: 'Published', locale: 'en', publishedAt: null, status: 'published' },
+            { id: 2, documentId: 'art-draft', mainField: 'Draft', locale: 'en', publishedAt: null, status: 'draft' },
+            { id: 3, documentId: 'art-mod', mainField: 'Modified', locale: 'en', publishedAt: null, status: 'modified' },
+          ],
+        },
+      ],
+      currentSlotValue: [],
+    });
+
+    const connect = (formatted['featuredArticles'] as { connect: Record<string, unknown>[] }).connect;
+    expect(connect.map((c) => c['status'])).toEqual(['published', 'draft', 'modified']);
+  });
+
+  it('omits status when Draft & Publish is disabled on the target content type so Content Manager renders no badge', () => {
+    const formatted = formatComponentForV5FormState({
+      registry,
+      componentUid: 'sections.showcase',
+      slotKind: 'dynamiczone',
+      data: { title: 'Showcase', categories: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'categories',
+          targetUid: 'api::category.category',
+          relationType: 'manyToMany',
+          isLocalizedTarget: false,
+          mainFieldName: 'name',
+          items: [{ id: 21, documentId: 'cat-1', mainField: 'News' }],
+        },
+      ],
+      currentSlotValue: [],
+    });
+
+    const connect = (formatted['categories'] as { connect: Record<string, unknown>[] }).connect;
+    expect(connect).toHaveLength(1);
+    expect(connect[0]).not.toHaveProperty('status');
+    expect(connect[0]).toMatchObject({ id: 21, documentId: 'cat-1', label: 'News' });
+  });
+
+  it('works with a browser-shaped registry containing only the Target Entry content type', () => {
+    const browserRegistry = {
+      contentTypes: { 'api::page.page': registry.contentTypes['api::page.page']! },
+      components: registry.components,
+    };
+
+    const formatted = formatComponentForV5FormState({
+      registry: browserRegistry,
+      componentUid: 'sections.showcase',
+      slotKind: 'dynamiczone',
+      data: { title: 'Showcase', featuredArticles: [], categories: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredArticles',
+          targetUid: 'api::article.article',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          mainFieldName: 'title',
+          items: [
+            { id: 1, documentId: 'art-pub', mainField: 'Published', locale: 'en', publishedAt: null, status: 'published' },
+            { id: 2, documentId: 'art-mod', mainField: 'Modified', locale: 'en', publishedAt: null, status: 'modified' },
+          ],
+        },
+        {
+          kind: 'relation',
+          path: 'categories',
+          targetUid: 'api::category.category',
+          relationType: 'manyToMany',
+          isLocalizedTarget: false,
+          mainFieldName: 'name',
+          items: [{ id: 21, documentId: 'cat-1', mainField: 'News' }],
+        },
+      ],
+      currentSlotValue: [],
+    });
+
+    const articles = (formatted['featuredArticles'] as { connect: Record<string, unknown>[] }).connect;
+    const categories = (formatted['categories'] as { connect: Record<string, unknown>[] }).connect;
+    expect(articles.map((c) => c['status'])).toEqual(['published', 'modified']);
+    expect(categories[0]).not.toHaveProperty('status');
+  });
+
+  it('keeps pasting older Relation Target items that lack a status field', () => {
+    const formatted = formatComponentForV5FormState({
+      registry,
+      componentUid: 'sections.hero',
+      slotKind: 'dynamiczone',
+      data: { heading: 'Legacy Hero', featuredArticles: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredArticles',
+          targetUid: 'api::article.article',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          mainFieldName: 'title',
+          items: [
+            { id: 1, documentId: 'art-old-pub', mainField: 'Old Published', locale: 'en', publishedAt: '2026-01-01T00:00:00.000Z' },
+            { id: 2, documentId: 'art-old-draft', mainField: 'Old Draft', locale: 'en', publishedAt: null },
+            { id: 3, documentId: 'art-old-minimal', mainField: 'Old Minimal', locale: 'en' },
+          ],
+        },
+      ],
+      currentSlotValue: [],
+    });
+
+    const connect = (formatted['featuredArticles'] as { connect: Record<string, unknown>[] }).connect;
+    expect(connect).toHaveLength(3);
+    expect(connect[0]!['status']).toBe('published');
+    expect(connect[1]!['status']).toBe('draft');
+    expect(connect[2]).not.toHaveProperty('status');
+  });
 });

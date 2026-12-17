@@ -514,7 +514,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       featuredArticles.connect[1]?.['__temp_key__'],
     );
 
-    // 4. manyToOne non-localized relation -> no locale query param in href, name mainField
+    // 4. manyToOne non-localized relation (Draft & Publish disabled) -> no locale query param in href, no status badge, name mainField
     const primaryCategory = injected['primaryCategory'] as {
       connect: Array<Record<string, unknown>>;
       disconnect: unknown[];
@@ -524,7 +524,6 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       id: 21,
       documentId: 'cat-tech',
       locale: null,
-      status: 'draft',
       name: 'Technology',
       label: 'Technology',
       href: '../collection-types/api::category.category/cat-tech',
