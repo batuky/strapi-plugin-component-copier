@@ -4,6 +4,7 @@ import {
   useCMEditViewDataManager,
   useFetchClient,
   useNotification,
+  useRBAC,
 } from '@strapi/helper-plugin';
 import {
   CLIPBOARD_STORAGE_KEY,
@@ -178,10 +179,23 @@ export function useComponentCopier(
   const entryId = modifiedData?.['id'] as string | number | undefined;
   const modelUid = layout?.uid ?? slug;
 
+  const permissionsToCheck = useMemo(
+    () => ({
+      create: [{ action: 'plugin::content-manager.explorer.create', subject: modelUid }],
+      update: [{ action: 'plugin::content-manager.explorer.update', subject: modelUid }],
+    }),
+    [modelUid],
+  );
+  const { allowedActions, isLoading: isLoadingRBAC } = useRBAC(permissionsToCheck);
+
   const activeAllowedFields = isCreatingEntry
     ? createActionAllowedFields
     : updateActionAllowedFields;
-  const canPasteForm = !(Array.isArray(activeAllowedFields) && activeAllowedFields.length === 0);
+  const hasAllowedFields = !(Array.isArray(activeAllowedFields) && activeAllowedFields.length === 0);
+  const hasActionPermission = isCreatingEntry
+    ? Boolean(allowedActions?.['canCreate'])
+    : Boolean(allowedActions?.['canUpdate']);
+  const canPasteForm = !isLoadingRBAC && hasActionPermission && hasAllowedFields;
 
   const pasteAvailability = useMemo<PasteAvailability>(
     () =>

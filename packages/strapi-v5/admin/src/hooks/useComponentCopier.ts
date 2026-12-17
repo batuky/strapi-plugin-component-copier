@@ -107,6 +107,7 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
   const addFieldRow = useForm('ComponentCopier', (state) => state.addFieldRow);
   const canCreate = useDocumentRBAC('ComponentCopier', (state) => state.canCreate);
   const canUpdate = useDocumentRBAC('ComponentCopier', (state) => state.canUpdate);
+  const isLoadingRBAC = useDocumentRBAC('ComponentCopier', (state) => state.isLoading);
 
   const resolvedOrigin = currentOrigin ?? getDefaultOrigin();
   const modelUid = panelProps.model || cmContext.model || cmContext.slug || '';
@@ -117,22 +118,23 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
       ? panelProps.activeTab
       : undefined;
 
+  const hasDraftAndPublish = cmContext.hasDraftAndPublish ?? true;
   const hasPersistedDocument = Boolean(documentId || panelProps.document?.['documentId']);
   const isNewUnsavedEntry = isCreatingEntry || !hasPersistedDocument;
-  const hasWritePermission = isNewUnsavedEntry ? canCreate : canUpdate;
+  const hasWritePermission = !isLoadingRBAC && (isNewUnsavedEntry ? canCreate : canUpdate);
 
   const pasteAvailability: PasteAvailability = React.useMemo(() => {
     if (!hasWritePermission) {
       return { canPaste: false, disabledReason: 'NO_PERMISSION' };
     }
-    if (activeStatus === 'published') {
+    if (hasDraftAndPublish && activeStatus === 'published') {
       return { canPaste: false, disabledReason: 'PUBLISHED_TAB' };
     }
     if (formDisabled) {
       return { canPaste: false, disabledReason: 'FORM_DISABLED' };
     }
     return { canPaste: true, disabledReason: null };
-  }, [hasWritePermission, activeStatus, formDisabled]);
+  }, [hasWritePermission, hasDraftAndPublish, activeStatus, formDisabled]);
 
   const pasteDisabledMessage = React.useMemo(() => {
     if (pasteAvailability.disabledReason === 'PUBLISHED_TAB') {

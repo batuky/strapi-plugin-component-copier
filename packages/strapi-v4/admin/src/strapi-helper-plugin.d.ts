@@ -83,4 +83,22 @@ declare module '@strapi/helper-plugin' {
   }
 
   export function useNotification(): (payload: NotificationPayload) => void;
+
+  export interface RBACPermission {
+    action: string;
+    subject: string | null;
+    properties?: Record<string, unknown>;
+    conditions?: string[];
+  }
+
+  export interface UseRBACResult {
+    allowedActions: Record<string, boolean>;
+    isLoading: boolean;
+    setIsLoading?: () => void;
+  }
+
+  export function useRBAC(
+    permissionsToCheck?: Record<string, RBACPermission[]>,
+    passedPermissions?: RBACPermission[],
+  ): UseRBACResult;
 }

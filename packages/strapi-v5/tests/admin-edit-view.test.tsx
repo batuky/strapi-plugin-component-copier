@@ -161,6 +161,8 @@ function setupEditViewState(
     disabled?: boolean;
     canCreate?: boolean;
     canUpdate?: boolean;
+    isLoadingRBAC?: boolean;
+    hasDraftAndPublish?: boolean;
     values?: Record<string, unknown>;
     initialValues?: Record<string, unknown>;
     contentType?: Record<string, unknown>;
@@ -226,7 +228,7 @@ function setupEditViewState(
     canRead: true,
     canDelete: true,
     canPublish: true,
-    isLoading: false,
+    isLoading: overrides.isLoadingRBAC ?? false,
   };
 
   const contentType =
@@ -239,7 +241,7 @@ function setupEditViewState(
     id: overrides.isCreatingEntry ? undefined : (overrides.documentId ?? 'page-doc-1'),
     isCreatingEntry: overrides.isCreatingEntry ?? false,
     isSingleType: overrides.isSingleType ?? false,
-    hasDraftAndPublish: true,
+    hasDraftAndPublish: overrides.hasDraftAndPublish ?? true,
     isLoading: false,
     contentType,
     components: (overrides.components ?? V5_COMPONENTS) as Record<string, unknown>,
@@ -1297,5 +1299,43 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
     expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
     expect(screen.getByText(/while this form is read-only/i)).toBeInTheDocument();
     view4.unmount();
+
+    // 5. Permissions still loading blocks Paste even if canUpdate/canCreate are true
+    setupEditViewState({
+      activeTab: 'draft',
+      canCreate: true,
+      canUpdate: true,
+      isLoadingRBAC: true,
+    });
+    const viewLoading = renderPanel({ locale: 'en', activeTab: 'draft', documentId: 'page-doc-1' });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    viewLoading.unmount();
+
+    // 6. Single type: not-yet-created checks canCreate; existing (document.documentId set) checks canUpdate
+    setupEditViewState({
+      activeTab: 'draft',
+      isSingleType: true,
+      canCreate: true,
+      canUpdate: false,
+      values: { title: '', locale: 'en', sections: [] },
+    });
+    currentCMContext.id = undefined;
+    const viewSingleNew = renderPanel({
+      locale: 'en',
+      activeTab: 'draft',
+      documentId: undefined,
+      document: undefined,
+    });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeEnabled();
+    viewSingleNew.unmount();
+
+    const viewSingleExisting = renderPanel({
+      locale: 'en',
+      activeTab: 'draft',
+      documentId: undefined,
+      document: { documentId: 'single-doc-1', locale: 'en' },
+    });
+    expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
+    viewSingleExisting.unmount();
   });
 });
