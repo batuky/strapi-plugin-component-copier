@@ -186,6 +186,8 @@ export function useComponentCopier(
     }),
     [modelUid],
   );
+  // Strapi 4's useRBAC is a type-level check: it does not evaluate permission
+  // conditions against the open entry.
   const { allowedActions, isLoading: isLoadingRBAC } = useRBAC(permissionsToCheck);
 
   const activeAllowedFields = isCreatingEntry
