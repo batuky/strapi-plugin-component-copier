@@ -104,6 +104,58 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
     expect(body.warnings.map((w) => w.code)).toEqual(['MISSING_MEDIA_ASSET', 'MISSING_LOCALE_TARGET']);
   });
 
+  it('ignores an unknown client-supplied mainFieldName when componentUid is omitted and the target has no string fields', async () => {
+    const runtime = createFakeStrapiV4Runtime({
+      entries: {
+        'api::counter.counter': { 7: { id: 7, value: 99 } },
+      },
+    });
+    runtime.strapi.contentTypes['api::counter.counter'] = {
+      uid: 'api::counter.counter',
+      kind: 'collectionType',
+      options: { draftAndPublish: false },
+      pluginOptions: { i18n: { localized: false } },
+      attributes: { value: { type: 'integer' } },
+      info: { displayName: 'Counter' },
+    };
+    const ctrl = mountController(runtime);
+    const ctx = createFakeKoaContext({
+      targetModelUid: 'api::page.page',
+      sourceLocale: null,
+      targetLocale: null,
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'counter',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          mainFieldName: 'removedField',
+          items: [{ id: 7 }],
+        },
+      ],
+    });
+
+    await ctrl.resolve(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(runtime.findManyCalls).toHaveLength(1);
+    expect(runtime.findManyCalls[0]!.params['fields']).toEqual(['id']);
+    expect(ctx.body).toEqual({
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'counter',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          items: [{ id: 7 }],
+        },
+      ],
+      warnings: [],
+    });
+  });
+
   it('answers 403 without admin userAbility or target-model read permission, 400 for an invalid body and 404 for an unknown target model, without querying', async () => {
     const denied = createFakeStrapiV4Runtime({ permissions: { canReadModel: false } });
     const deniedCtrl = mountController(denied);

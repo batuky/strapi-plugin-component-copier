@@ -602,4 +602,59 @@ describe('Strapi v5 server adapter — POST /component-copier/resolve (smoke)', 
       locale: 'en',
     });
   });
+
+  it('ignores an unknown client-supplied mainFieldName when componentUid is omitted and the target has no string fields', async () => {
+    const fake = createFakeStrapi({
+      documents: {
+        'api::counter.counter': [{ id: 7, documentId: 'cnt-7', value: 99 }],
+      },
+    });
+    fake.strapi.contentTypes = {
+      ...V5_CONTENT_TYPES,
+      'api::counter.counter': {
+        uid: 'api::counter.counter',
+        options: { draftAndPublish: false },
+        pluginOptions: { i18n: { localized: false } },
+        attributes: { value: { type: 'integer' } },
+      },
+    };
+    const controller = serverPlugin.controllers.copier({ strapi: fake.strapi as never }) as unknown as {
+      resolve: (ctx: unknown) => Promise<void>;
+    };
+    const ctx = createFakeCtx({
+      targetModelUid: 'api::page.page',
+      sourceLocale: null,
+      targetLocale: null,
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'counter',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          mainFieldName: 'removedField',
+          items: [{ id: 7, documentId: 'cnt-7' }],
+        },
+      ],
+    });
+
+    await controller.resolve(ctx);
+
+    expect(ctx.status).toBe(200);
+    expect(fake.docFindManyCalls).toHaveLength(1);
+    expect(fake.docFindManyCalls[0]?.params['fields']).toEqual(['id', 'documentId']);
+    expect(ctx.body).toEqual({
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'counter',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          items: [{ id: 7, documentId: 'cnt-7' }],
+        },
+      ],
+      warnings: [],
+    });
+  });
 });

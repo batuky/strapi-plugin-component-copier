@@ -5,6 +5,7 @@ import {
   type ReferenceResolutionRequest,
 } from '../src/index';
 import { createFakeResolvePort } from './fixtures/fake-resolve-port';
+import { createPageSchemaRegistry } from './fixtures/page-schema';
 
 function request(overrides: Partial<ReferenceResolutionRequest> = {}): ReferenceResolutionRequest {
   return {
@@ -398,6 +399,122 @@ describe('Reference Resolution', () => {
         warnings: [],
       });
       expect(port.relationCalls).toHaveLength(2);
+    });
+
+    it('drops a client-supplied mainFieldName when the server resolves no Main Field', async () => {
+      const baseRegistry = createPageSchemaRegistry();
+      const registry = {
+        ...baseRegistry,
+        contentTypes: {
+          ...baseRegistry.contentTypes,
+          'api::counter.counter': {
+            uid: 'api::counter.counter',
+            options: { draftAndPublish: false },
+            pluginOptions: { i18n: { localized: false } },
+            attributes: {
+              value: { type: 'integer' as const },
+            },
+          },
+        },
+      };
+      const port = createFakeResolvePort({
+        registry,
+        targets: {
+          'api::counter.counter': [{ id: 42 }],
+        },
+        mainFieldFor: () => undefined,
+      });
+
+      const withoutComponentUid = await resolveReferences(
+        request({
+          sourceLocale: 'en',
+          targetLocale: 'en',
+          externalRefs: [relation('counter', 'api::counter.counter', false, [42], 'removedField')],
+        }),
+        port,
+      );
+
+      const withComponentUid = await resolveReferences(
+        request({
+          componentUid: 'sections.hero',
+          sourceLocale: 'en',
+          targetLocale: 'en',
+          externalRefs: [relation('counter', 'api::counter.counter', false, [42], 'removedField')],
+        }),
+        port,
+      );
+
+      const expectedResult = {
+        ok: true,
+        resolvedRefs: [
+          {
+            ...relation('counter', 'api::counter.counter', false, []),
+            items: [{ id: 42 }],
+          },
+        ],
+        warnings: [],
+      };
+      expect(withoutComponentUid).toEqual(expectedResult);
+      expect(withComponentUid).toEqual(expectedResult);
+      expect(port.relationCalls).toEqual([
+        {
+          targetUid: 'api::counter.counter',
+          ids: [42],
+          documentIds: [],
+          localized: false,
+          sourceLocale: 'en',
+          targetLocale: null,
+        },
+        {
+          targetUid: 'api::counter.counter',
+          ids: [42],
+          documentIds: [],
+          localized: false,
+          sourceLocale: 'en',
+          targetLocale: null,
+        },
+      ]);
+      for (const call of port.relationCalls) {
+        expect(call).not.toHaveProperty('mainFieldName');
+      }
+    });
+
+    it('uses the configured Main Field and ignores a client-supplied mainFieldName', async () => {
+      const port = createFakeResolvePort({
+        targets: {
+          'api::blog.blog': [
+            { id: 101, locale: 'en', fields: { title: 'Release Notes', slug: 'release-notes' } },
+          ],
+        },
+        mainFieldFor: (componentUid, attribute) =>
+          componentUid === 'sections.hero' && attribute === 'featuredBlogs' ? 'slug' : undefined,
+      });
+
+      const result = await resolveReferences(
+        request({
+          componentUid: 'sections.hero',
+          sourceLocale: 'en',
+          targetLocale: 'en',
+          externalRefs: [
+            relation('featuredBlogs', 'api::blog.blog', true, [101], 'removedField'),
+          ],
+        }),
+        port,
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        resolvedRefs: [
+          {
+            ...relation('featuredBlogs', 'api::blog.blog', true, [], 'slug'),
+            items: [{ id: 101, mainField: 'release-notes', locale: 'en' }],
+          },
+        ],
+        warnings: [],
+      });
+      expect(port.relationCalls).toEqual([
+        expect.objectContaining({ targetUid: 'api::blog.blog', mainFieldName: 'slug' }),
+      ]);
     });
   });
 });
