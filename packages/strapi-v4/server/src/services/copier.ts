@@ -69,6 +69,7 @@ export function createV4CopyPort(
         permissionQuery: await readPermissionQuery(),
         ownPopulate: populate,
         modelAttributes: registry.contentTypes[modelUid]?.attributes,
+        registry,
       });
       stripPermissionOnlyData = merged.stripPermissionOnlyData;
       const params = merged.query;

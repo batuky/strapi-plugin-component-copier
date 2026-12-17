@@ -1,6 +1,7 @@
 import {
   isPlainObject,
   MEDIA_POPULATE_FIELDS,
+  mergePermissionQuery,
   resolveMainField,
   resolveReferences,
   toMediaAssetMetadata,
@@ -200,8 +201,13 @@ export function createV5ResolvePort(
         ...(lookupLocale !== undefined ? { locale: lookupLocale } : {}),
         ...(lookupStatus !== undefined ? { status: lookupStatus } : {}),
       });
+      const merged = mergePermissionQuery({
+        permissionQuery,
+        modelAttributes: targetSchema.attributes,
+        registry,
+      });
       const rows = await docsApi.findMany({
-        ...permissionQuery,
+        ...merged.query,
         fields: buildMinimalRelationFields(mainFieldName, hasDraftAndPublish, localized),
       });
 
@@ -209,7 +215,8 @@ export function createV5ResolvePort(
         if (!isPlainObject(row) || checker.cannot.read(row)) {
           continue;
         }
-        const item = toRelationTargetRefItem(await checker.sanitizeOutput(row), mainFieldName);
+        const sanitized = merged.stripPermissionOnlyData(await checker.sanitizeOutput(row));
+        const item = toRelationTargetRefItem(sanitized, mainFieldName);
         if (!item) {
           continue;
         }
@@ -234,7 +241,15 @@ export function createV5ResolvePort(
         filters: { documentId: { $in: unresolved } },
         locale: sourceLocale,
       });
-      const sourceRows = await docsApi.findMany({ ...sourceQuery, fields: ['id', 'documentId'] });
+      const mergedSource = mergePermissionQuery({
+        permissionQuery: sourceQuery,
+        modelAttributes: targetSchema.attributes,
+        registry,
+      });
+      const sourceRows = await docsApi.findMany({
+        ...mergedSource.query,
+        fields: ['id', 'documentId'],
+      });
       for (const row of sourceRows) {
         if (!isPlainObject(row) || checker.cannot.read(row)) {
           continue;

@@ -1,5 +1,6 @@
 import {
   isPlainObject,
+  mergePermissionQuery,
   resolveMainField,
   resolveReferences,
   toMediaAssetMetadata as toBaseMediaAssetMetadata,
@@ -176,9 +177,10 @@ export function createV4ResolvePort(
   const permissionCheckerService = strapi
     .plugin('content-manager')
     .service<StrapiV4PermissionCheckerService>('permission-checker');
+  const registry = buildSchemaRegistryFromStrapi(strapi);
 
   return {
-    registry: buildSchemaRegistryFromStrapi(strapi),
+    registry,
     mainFieldFor: createV4MainFieldLookup(strapi),
 
     async findMediaAssets(ids) {
@@ -215,13 +217,6 @@ export function createV4ResolvePort(
       const hasDraftAndPublish = modelDef.options?.draftAndPublish !== false;
       const mainFieldName = requestedMainField ?? resolveMainField(modelDef);
       const fields = buildMinimalRelationFields(modelDef, mainFieldName, localized);
-      const toItem = async (row: Record<string, unknown>) =>
-        toRelationTargetRefItem(
-          await checker.sanitizeOutput(row),
-          mainFieldName,
-          hasDraftAndPublish,
-          localized,
-        );
 
       // Only filters go through sanitizedQuery.read: the v4 query sanitizer corrupts
       // server-built fields and populate.
@@ -230,11 +225,41 @@ export function createV4ResolvePort(
         ? await checker.sanitizedQuery.read(filters)
         : filters;
 
+      const modelAttributes = registry.contentTypes[targetUid]?.attributes;
+      const permOnly = mergePermissionQuery({
+        permissionQuery,
+        ...(modelAttributes ? { modelAttributes } : {}),
+        registry,
+      });
+      const ownPopulate = targetLocale
+        ? {
+            localizations: {
+              fields,
+              ...(permOnly.populate !== undefined ? { populate: permOnly.populate } : {}),
+            },
+          }
+        : undefined;
+      const merged = ownPopulate
+        ? mergePermissionQuery({
+            permissionQuery,
+            ownPopulate,
+            ...(modelAttributes ? { modelAttributes } : {}),
+            registry,
+          })
+        : permOnly;
+
+      const toItem = async (row: Record<string, unknown>) =>
+        toRelationTargetRefItem(
+          permOnly.stripPermissionOnlyData(await checker.sanitizeOutput(row)),
+          mainFieldName,
+          hasDraftAndPublish,
+          localized,
+        );
+
       const rawRows = await strapi.entityService.findMany(targetUid, {
-        ...permissionQuery,
+        ...merged.query,
         fields,
         ...(localized ? { locale: 'all' } : {}),
-        ...(targetLocale ? { populate: { localizations: { fields } } } : {}),
       });
 
       for (const row of normalizeFindManyResult(rawRows)) {

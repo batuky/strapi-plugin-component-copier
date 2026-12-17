@@ -222,6 +222,27 @@ function requestsCreatedBy(populate: unknown): boolean {
   return false;
 }
 
+function extractIdInFilter(filters: Record<string, unknown> | undefined): Array<number | string> | null {
+  if (!filters) {
+    return null;
+  }
+  const direct = filters['id'] as { $in?: Array<number | string> } | undefined;
+  if (direct && Array.isArray(direct.$in)) {
+    return direct.$in;
+  }
+  if (Array.isArray(filters['$and'])) {
+    for (const branch of filters['$and']) {
+      if (typeof branch === 'object' && branch !== null) {
+        const found = extractIdInFilter(branch as Record<string, unknown>);
+        if (found) {
+          return found;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function projectEntryForPopulate(
   raw: Record<string, unknown>,
   params: Record<string, unknown>,
@@ -229,6 +250,23 @@ function projectEntryForPopulate(
   const clone = structuredClone(raw);
   if ('createdBy' in clone && !requestsCreatedBy(params['populate'])) {
     delete clone['createdBy'];
+  }
+  if (Array.isArray(clone['localizations'])) {
+    const populate = params['populate'];
+    const locPopulate =
+      typeof populate === 'object' && populate !== null && !Array.isArray(populate)
+        ? (populate as Record<string, unknown>)['localizations']
+        : undefined;
+    const locInnerPopulate =
+      typeof locPopulate === 'object' && locPopulate !== null
+        ? (locPopulate as Record<string, unknown>)['populate']
+        : undefined;
+    const wantsLocCreatedBy = requestsCreatedBy(locInnerPopulate);
+    for (const loc of clone['localizations']) {
+      if (typeof loc === 'object' && loc !== null && 'createdBy' in loc && !wantsLocCreatedBy) {
+        delete (loc as Record<string, unknown>)['createdBy'];
+      }
+    }
   }
   return clone;
 }
@@ -350,14 +388,14 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
       async findMany(uid: string, params: Record<string, unknown> = {}) {
         findManyCalls.push({ uid, params });
         const filters = params['filters'] as Record<string, unknown> | undefined;
-        const idFilter = filters?.['id'] as { $in?: Array<number | string> } | undefined;
+        const idIn = extractIdInFilter(filters);
         const modelEntries = entries[uid];
 
-        if (idFilter && Array.isArray(idFilter.$in)) {
+        if (idIn) {
           if (!modelEntries) {
             return [];
           }
-          const wantedIds = new Set(idFilter.$in.map((id) => Number(id)));
+          const wantedIds = new Set(idIn.map((id) => Number(id)));
           const modelDef = contentTypes[uid];
           const isLocalized =
             (modelDef?.['pluginOptions'] as { i18n?: { localized?: boolean } } | undefined)?.i18n
@@ -376,7 +414,7 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
                 continue;
               }
             }
-            matched.push(structuredClone(entry));
+            matched.push(projectEntryForPopulate(entry, params));
           }
           return matched;
         }

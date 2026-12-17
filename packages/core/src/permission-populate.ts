@@ -1,4 +1,4 @@
-import type { AttributeSchema } from './types';
+import type { AttributeSchema, SchemaRegistry } from './types';
 import { isPlainObject } from './utils';
 
 export interface PermissionQueryMergeOptions {
@@ -6,8 +6,10 @@ export interface PermissionQueryMergeOptions {
   permissionQuery: Record<string, unknown>;
   /** The plugin's own targeted populate tree (e.g. from `buildSlotPopulate`), if any. */
   ownPopulate?: Record<string, unknown>;
-  /** Optional model attributes from the SchemaRegistry, used to expand `populate: '*'` without narrowing. */
+  /** Optional model attributes from the SchemaRegistry, used for operator-only relation filters and `*`. */
   modelAttributes?: Record<string, AttributeSchema>;
+  /** Optional SchemaRegistry, used to resolve nested relation/component schemas in filter trees. */
+  registry?: SchemaRegistry;
 }
 
 export interface MergedPermissionQuery {
@@ -28,9 +30,34 @@ export interface MergedPermissionQuery {
   stripPermissionOnlyData: <T extends Record<string, unknown>>(entry: T) => T;
 }
 
+interface FilterNode {
+  scalarFields: Set<string>;
+  children: Record<string, FilterNode>;
+}
+
 const POPULATABLE_TYPES = new Set(['relation', 'media', 'component', 'dynamiczone']);
 const CREATOR_RELATIONS = new Set(['createdBy', 'updatedBy']);
 const LOGICAL_OPERATORS = new Set(['$and', '$or', '$not']);
+
+function createFilterNode(): FilterNode {
+  return { scalarFields: new Set(), children: {} };
+}
+
+function resolveChildAttributes(
+  attr: AttributeSchema | undefined,
+  registry?: SchemaRegistry,
+): Record<string, AttributeSchema> | undefined {
+  if (!attr || !registry) {
+    return undefined;
+  }
+  if (attr.type === 'component') {
+    return registry.components[attr.component]?.attributes;
+  }
+  if (attr.type === 'relation' && attr.target) {
+    return registry.contentTypes[attr.target]?.attributes;
+  }
+  return undefined;
+}
 
 /** True when a filter value contains at least one nested non-operator attribute key. */
 function filterHasNestedAttribute(value: unknown): boolean {
@@ -54,10 +81,90 @@ function filterHasNestedAttribute(value: unknown): boolean {
   return false;
 }
 
-function setPopulatePath(target: Record<string, unknown>, segments: readonly string[]): void {
-  if (segments.length === 0) {
+function extractFilterTree(
+  node: unknown,
+  out: FilterNode,
+  modelAttributes?: Record<string, AttributeSchema>,
+  registry?: SchemaRegistry,
+): void {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      extractFilterTree(item, out, modelAttributes, registry);
+    }
     return;
   }
+  if (!isPlainObject(node)) {
+    return;
+  }
+  for (const [key, val] of Object.entries(node)) {
+    if (LOGICAL_OPERATORS.has(key)) {
+      extractFilterTree(val, out, modelAttributes, registry);
+      continue;
+    }
+    if (key.startsWith('$')) {
+      continue;
+    }
+    const attr = modelAttributes?.[key];
+    if (filterHasNestedAttribute(val)) {
+      const child = (out.children[key] ??= createFilterNode());
+      extractFilterTree(val, child, resolveChildAttributes(attr, registry), registry);
+      continue;
+    }
+    if (CREATOR_RELATIONS.has(key) || (attr && POPULATABLE_TYPES.has(attr.type))) {
+      out.children[key] ??= createFilterNode();
+    } else {
+      out.scalarFields.add(key);
+    }
+  }
+}
+
+function filterNodeToPopulate(node: FilterNode): unknown {
+  const childEntries = Object.entries(node.children);
+  if (childEntries.length === 0) {
+    return true;
+  }
+  const nested: Record<string, unknown> = {};
+  for (const [key, child] of childEntries) {
+    nested[key] = filterNodeToPopulate(child);
+  }
+  return { populate: nested };
+}
+
+function mergeFilterTreeIntoMap(
+  tree: FilterNode,
+  ownMap: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...ownMap };
+  for (const [key, child] of Object.entries(tree.children)) {
+    if (!(key in result)) {
+      result[key] = filterNodeToPopulate(child);
+      continue;
+    }
+    const ownVal = result[key];
+    const ownObj = isPlainObject(ownVal) ? ownVal : {};
+    const merged: Record<string, unknown> = {};
+
+    if (isPlainObject(ownVal) && Array.isArray(ownVal['fields'])) {
+      merged['fields'] = Array.from(new Set([...ownVal['fields'], ...child.scalarFields]));
+    }
+    if (Object.keys(child.children).length > 0) {
+      const ownPop = ownObj['populate'];
+      merged['populate'] =
+        ownPop === '*'
+          ? '*'
+          : mergeFilterTreeIntoMap(child, isPlainObject(ownPop) ? ownPop : {});
+    } else if (ownObj['populate'] !== undefined) {
+      merged['populate'] = ownObj['populate'];
+    }
+    if (isPlainObject(ownObj['on'])) {
+      merged['on'] = ownObj['on'];
+    }
+    result[key] = Object.keys(merged).length === 0 ? true : merged;
+  }
+  return result;
+}
+
+function setPopulatePath(target: Record<string, unknown>, segments: readonly string[]): void {
   const [head, ...rest] = segments;
   if (!head) {
     return;
@@ -68,74 +175,21 @@ function setPopulatePath(target: Record<string, unknown>, segments: readonly str
     }
     return;
   }
-  const existing = target[head];
-  const node: Record<string, unknown> = isPlainObject(existing) ? existing : {};
-  const nestedPopulate: Record<string, unknown> = isPlainObject(node['populate'])
+  const node: Record<string, unknown> = isPlainObject(target[head]) ? target[head] : {};
+  const nested: Record<string, unknown> = isPlainObject(node['populate'])
     ? (node['populate'] as Record<string, unknown>)
     : {};
-  node['populate'] = nestedPopulate;
+  node['populate'] = nested;
   target[head] = node;
-  setPopulatePath(nestedPopulate, rest);
-}
-
-function extractPopulateFromFilters(
-  node: unknown,
-  path: readonly string[],
-  out: Record<string, unknown>,
-  modelAttributes?: Record<string, AttributeSchema>,
-): void {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      extractPopulateFromFilters(item, path, out, modelAttributes);
-    }
-    return;
-  }
-  if (!isPlainObject(node)) {
-    return;
-  }
-  for (const [key, val] of Object.entries(node)) {
-    if (LOGICAL_OPERATORS.has(key)) {
-      extractPopulateFromFilters(val, path, out, modelAttributes);
-      continue;
-    }
-    if (key.startsWith('$')) {
-      continue;
-    }
-    const nextPath = [...path, key];
-    if (filterHasNestedAttribute(val)) {
-      setPopulatePath(out, nextPath);
-      extractPopulateFromFilters(val, nextPath, out, undefined);
-      continue;
-    }
-    // Top-level relation/creator filter using only operators (e.g. `{ createdBy: { $notNull: true } }`)
-    if (path.length === 0) {
-      const attr = modelAttributes?.[key];
-      if (CREATOR_RELATIONS.has(key) || (attr && POPULATABLE_TYPES.has(attr.type))) {
-        setPopulatePath(out, nextPath);
-      }
-    }
-  }
-}
-
-function isWildcardPopulate(value: unknown): boolean {
-  if (value === '*') {
-    return true;
-  }
-  if (Array.isArray(value)) {
-    return value.some((item) => item === '*');
-  }
-  return false;
+  setPopulatePath(nested, rest);
 }
 
 function expandWildcard(modelAttributes?: Record<string, AttributeSchema>): Record<string, unknown> {
-  const expanded: Record<string, unknown> = {
-    createdBy: true,
-    updatedBy: true,
-  };
+  const expanded: Record<string, unknown> = { createdBy: true, updatedBy: true };
   if (modelAttributes) {
-    for (const [attrName, attr] of Object.entries(modelAttributes)) {
+    for (const [name, attr] of Object.entries(modelAttributes)) {
       if (POPULATABLE_TYPES.has(attr.type)) {
-        expanded[attrName] = true;
+        expanded[name] = true;
       }
     }
   }
@@ -146,28 +200,25 @@ function normalizePopulateToMap(
   raw: unknown,
   modelAttributes?: Record<string, AttributeSchema>,
 ): { map: Record<string, unknown>; wildcard: boolean } {
-  if (raw === undefined || raw === null || raw === false) {
+  if (!raw) {
     return { map: {}, wildcard: false };
   }
   if (raw === '*') {
     return { map: modelAttributes ? expandWildcard(modelAttributes) : {}, wildcard: true };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      return { map: {}, wildcard: false };
-    }
     const map: Record<string, unknown> = {};
-    setPopulatePath(map, trimmed.split('.').filter(Boolean));
+    const parts = raw.trim().split('.').filter(Boolean);
+    if (parts.length > 0) {
+      setPopulatePath(map, parts);
+    }
     return { map, wildcard: false };
   }
   if (Array.isArray(raw)) {
     let wildcard = false;
     const map: Record<string, unknown> = {};
     for (const entry of raw) {
-      if (typeof entry !== 'string') {
-        continue;
-      }
+      if (typeof entry !== 'string') continue;
       const trimmed = entry.trim();
       if (trimmed === '*') {
         wildcard = true;
@@ -183,22 +234,24 @@ function normalizePopulateToMap(
   if (isPlainObject(raw)) {
     const map: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(raw)) {
-      if (val === false || val === undefined || val === null) {
-        continue;
-      }
+      if (val === false || val === undefined || val === null) continue;
       if (isPlainObject(val)) {
-        const cloned: Record<string, unknown> = { ...val };
-        if ('populate' in cloned && cloned['populate'] !== '*') {
-          const nested = normalizePopulateToMap(cloned['populate']);
-          if (nested.wildcard) {
+        const cloned: Record<string, unknown> = {};
+        if (Array.isArray(val['fields'])) cloned['fields'] = val['fields'];
+        if (isPlainObject(val['on'])) cloned['on'] = val['on'];
+        if ('populate' in val) {
+          if (val['populate'] === '*') {
             cloned['populate'] = '*';
-          } else if (Object.keys(nested.map).length > 0) {
-            cloned['populate'] = nested.map;
           } else {
-            delete cloned['populate'];
+            const nested = normalizePopulateToMap(val['populate']);
+            if (nested.wildcard) {
+              cloned['populate'] = '*';
+            } else if (Object.keys(nested.map).length > 0) {
+              cloned['populate'] = nested.map;
+            }
           }
         }
-        map[key] = cloned;
+        map[key] = Object.keys(cloned).length === 0 ? true : cloned;
       } else {
         map[key] = val;
       }
@@ -209,62 +262,37 @@ function normalizePopulateToMap(
 }
 
 function mergePopulateValues(a: unknown, b: unknown): unknown {
-  if (a === undefined || a === false || a === null) return b;
-  if (b === undefined || b === false || b === null) return a;
+  if (!a) return b;
+  if (!b) return a;
   if (a === '*' || b === '*') return '*';
 
   const aObj = isPlainObject(a) ? a : {};
   const bObj = isPlainObject(b) ? b : {};
-
-  // `true` (or an object without `fields`) selects all scalar fields; never narrow it with the other side's `fields`.
-  const aHasFields = isPlainObject(a) && Array.isArray(a['fields']);
-  const bHasFields = isPlainObject(b) && Array.isArray(b['fields']);
-
   const merged: Record<string, unknown> = {};
 
-  if (aHasFields && bHasFields) {
-    const union = new Set<unknown>([...(a['fields'] as unknown[]), ...(b['fields'] as unknown[])]);
-    merged['fields'] = Array.from(union);
+  if (Array.isArray(aObj['fields']) && Array.isArray(bObj['fields'])) {
+    merged['fields'] = Array.from(new Set([...aObj['fields'], ...bObj['fields']]));
   }
 
-  // Merge nested `populate`
   const aPop = aObj['populate'];
   const bPop = bObj['populate'];
   if (aPop !== undefined && bPop !== undefined) {
-    if (isWildcardPopulate(aPop) || isWildcardPopulate(bPop)) {
-      merged['populate'] = '*';
-    } else {
-      const aNorm = normalizePopulateToMap(aPop).map;
-      const bNorm = normalizePopulateToMap(bPop).map;
-      merged['populate'] = mergePopulateMaps(aNorm, bNorm);
-    }
+    merged['populate'] =
+      aPop === '*' || bPop === '*'
+        ? '*'
+        : mergePopulateMaps(normalizePopulateToMap(aPop).map, normalizePopulateToMap(bPop).map);
   } else if (aPop !== undefined) {
     merged['populate'] = aPop;
   } else if (bPop !== undefined) {
     merged['populate'] = bPop;
   }
 
-  // Merge Dynamic Zone `on` fragments
   const aOn = isPlainObject(aObj['on']) ? aObj['on'] : undefined;
   const bOn = isPlainObject(bObj['on']) ? bObj['on'] : undefined;
   if (aOn && bOn) {
     merged['on'] = mergePopulateMaps(aOn, bOn);
-  } else if (aOn) {
-    merged['on'] = aOn;
-  } else if (bOn) {
-    merged['on'] = bOn;
-  }
-
-  // Preserve any other non-narrowing keys from either side (skip `filters` unless present on both)
-  for (const [k, v] of Object.entries(aObj)) {
-    if (k === 'fields' || k === 'populate' || k === 'on' || k === 'filters') continue;
-    merged[k] = v;
-  }
-  for (const [k, v] of Object.entries(bObj)) {
-    if (k === 'fields' || k === 'populate' || k === 'on' || k === 'filters') continue;
-    if (!(k in merged)) {
-      merged[k] = v;
-    }
+  } else if (aOn ?? bOn) {
+    merged['on'] = aOn ?? bOn;
   }
 
   return Object.keys(merged).length === 0 ? true : merged;
@@ -276,13 +304,73 @@ function mergePopulateMaps(
 ): Record<string, unknown> {
   const result: Record<string, unknown> = { ...ownMap };
   for (const [key, permVal] of Object.entries(permMap)) {
-    if (key in result) {
-      result[key] = mergePopulateValues(permVal, result[key]);
-    } else {
-      result[key] = permVal;
-    }
+    result[key] = key in result ? mergePopulateValues(permVal, result[key]) : permVal;
   }
   return result;
+}
+
+function stripExtraScalarFields(value: unknown, extraFields: readonly string[]): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripExtraScalarFields(item, extraFields));
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  let changed = false;
+  const next: Record<string, unknown> = { ...value };
+  for (const field of extraFields) {
+    if (field in next) {
+      delete next[field];
+      changed = true;
+    }
+  }
+  return changed ? next : value;
+}
+
+function stripByFilterTree(
+  value: unknown,
+  tree: FilterNode,
+  ownMap: Record<string, unknown>,
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripByFilterTree(item, tree, ownMap));
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  let changed = false;
+  const next: Record<string, unknown> = { ...value };
+
+  for (const [key, child] of Object.entries(tree.children)) {
+    if (!(key in next)) continue;
+    if (!(key in ownMap)) {
+      delete next[key];
+      changed = true;
+      continue;
+    }
+    const ownVal = ownMap[key];
+    let current = next[key];
+    if (isPlainObject(ownVal) && Array.isArray(ownVal['fields']) && child.scalarFields.size > 0) {
+      const ownFieldSet = new Set(ownVal['fields']);
+      const extras = Array.from(child.scalarFields).filter((f) => !ownFieldSet.has(f));
+      if (extras.length > 0) {
+        current = stripExtraScalarFields(current, extras);
+      }
+    }
+    if (Object.keys(child.children).length > 0) {
+      const ownNested =
+        isPlainObject(ownVal) && isPlainObject(ownVal['populate'])
+          ? (ownVal['populate'] as Record<string, unknown>)
+          : {};
+      current = stripByFilterTree(current, child, ownNested);
+    }
+    if (current !== next[key]) {
+      next[key] = current;
+      changed = true;
+    }
+  }
+
+  return changed ? next : value;
 }
 
 function stripNodeByMaps(
@@ -300,16 +388,13 @@ function stripNodeByMaps(
   const next: Record<string, unknown> = { ...value };
 
   for (const [key, permVal] of Object.entries(permMap)) {
-    if (!(key in next)) {
-      continue;
-    }
+    if (!(key in next)) continue;
     if (!(key in ownMap)) {
       delete next[key];
       changed = true;
       continue;
     }
     const ownVal = ownMap[key];
-    // Handle nested `populate` overlap
     const permNested =
       isPlainObject(permVal) && isPlainObject(permVal['populate'])
         ? (permVal['populate'] as Record<string, unknown>)
@@ -325,7 +410,6 @@ function stripNodeByMaps(
         changed = true;
       }
     }
-    // Handle Dynamic Zone `on` overlap
     const permOn =
       isPlainObject(permVal) && isPlainObject(permVal['on'])
         ? (permVal['on'] as Record<string, unknown>)
@@ -335,18 +419,12 @@ function stripNodeByMaps(
         isPlainObject(ownVal) && isPlainObject(ownVal['on'])
           ? (ownVal['on'] as Record<string, unknown>)
           : {};
-      const items = next[key] as unknown[];
       let dzChanged = false;
-      const mapped = items.map((item) => {
-        if (!isPlainObject(item) || typeof item['__component'] !== 'string') {
-          return item;
-        }
-        const compUid = item['__component'];
-        const permComp = permOn[compUid];
-        if (!isPlainObject(permComp) || !isPlainObject(permComp['populate'])) {
-          return item;
-        }
-        const ownComp = ownOn[compUid];
+      const mapped = (next[key] as unknown[]).map((item) => {
+        if (!isPlainObject(item) || typeof item['__component'] !== 'string') return item;
+        const permComp = permOn[item['__component']];
+        if (!isPlainObject(permComp) || !isPlainObject(permComp['populate'])) return item;
+        const ownComp = ownOn[item['__component']];
         const ownCompPop =
           isPlainObject(ownComp) && isPlainObject(ownComp['populate'])
             ? (ownComp['populate'] as Record<string, unknown>)
@@ -356,9 +434,7 @@ function stripNodeByMaps(
           permComp['populate'] as Record<string, unknown>,
           ownCompPop,
         );
-        if (strippedItem !== item) {
-          dzChanged = true;
-        }
+        if (strippedItem !== item) dzChanged = true;
         return strippedItem;
       });
       if (dzChanged) {
@@ -372,53 +448,55 @@ function stripNodeByMaps(
 }
 
 /**
- * Merges what a Strapi permission-scoped query requires (both `permissionQuery.populate` in any
- * Strapi shape and any relations referenced in `permissionQuery.filters`) with the plugin's own
- * targeted `populate`, without narrowing either side, and returns a stripper that removes
- * permission-only data from fetched records after RBAC checks have run.
+ * Merges what a Strapi permission-scoped query requires (relations referenced in
+ * `permissionQuery.filters`, plus any `permissionQuery.populate`) with the plugin's own targeted
+ * `populate`, without narrowing either side, and returns a stripper that removes permission-only
+ * data from fetched records after RBAC checks have run.
  */
 export function mergePermissionQuery(options: PermissionQueryMergeOptions): MergedPermissionQuery {
-  const { permissionQuery, ownPopulate, modelAttributes } = options;
+  const { permissionQuery, ownPopulate, modelAttributes, registry } = options;
   const { populate: rawPermPopulate, ...restQuery } = permissionQuery;
 
-  const permFromPopulate = normalizePopulateToMap(rawPermPopulate, modelAttributes);
-  const permFromFilters: Record<string, unknown> = {};
+  const filterTree = createFilterNode();
   if ('filters' in permissionQuery) {
-    extractPopulateFromFilters(permissionQuery['filters'], [], permFromFilters, modelAttributes);
+    extractFilterTree(permissionQuery['filters'], filterTree, modelAttributes, registry);
   }
 
-  const permMap = mergePopulateMaps(permFromFilters, permFromPopulate.map);
+  const permFromPopulate = normalizePopulateToMap(rawPermPopulate, modelAttributes);
   const ownMap = ownPopulate ? normalizePopulateToMap(ownPopulate).map : {};
   const hasOwn = Object.keys(ownMap).length > 0;
+  const hasFilterChildren = Object.keys(filterTree.children).length > 0;
 
   let mergedPopulate: Record<string, unknown> | '*' | undefined;
-  let stripMap: Record<string, unknown> = permMap;
+  let permPopStripMap: Record<string, unknown> = permFromPopulate.map;
 
   if (permFromPopulate.wildcard && !modelAttributes) {
-    // Without modelAttributes we cannot expand `*`; if ownPopulate is empty, preserve `*` verbatim.
-    // If ownPopulate is non-empty, keep ownPopulate plus creator/filter relations so ownPopulate is not narrowed.
-    if (!hasOwn) {
+    if (!hasOwn && !hasFilterChildren) {
       mergedPopulate = '*';
-      stripMap = mergePopulateMaps(expandWildcard(undefined), permMap);
+      permPopStripMap = mergePopulateMaps(expandWildcard(undefined), permFromPopulate.map);
     } else {
-      const fallbackPerm = mergePopulateMaps(expandWildcard(undefined), permMap);
-      mergedPopulate = mergePopulateMaps(fallbackPerm, ownMap);
-      stripMap = fallbackPerm;
+      const withFilters = mergeFilterTreeIntoMap(filterTree, ownMap);
+      const fallbackPerm = mergePopulateMaps(expandWildcard(undefined), permFromPopulate.map);
+      mergedPopulate = mergePopulateMaps(fallbackPerm, withFilters);
+      permPopStripMap = fallbackPerm;
     }
   } else {
-    const combined = mergePopulateMaps(permMap, ownMap);
+    const withFilters = mergeFilterTreeIntoMap(filterTree, ownMap);
+    const combined = mergePopulateMaps(permFromPopulate.map, withFilters);
     mergedPopulate = Object.keys(combined).length > 0 ? combined : undefined;
   }
 
   const query: Record<string, unknown> =
     mergedPopulate !== undefined ? { ...restQuery, populate: mergedPopulate } : { ...restQuery };
 
-  const stripPermissionOnlyData = <T extends Record<string, unknown>>(entry: T): T =>
-    stripNodeByMaps(entry, stripMap, ownMap) as T;
-
-  return {
-    query,
-    populate: mergedPopulate,
-    stripPermissionOnlyData,
+  const hasPermPopStrip = Object.keys(permPopStripMap).length > 0;
+  const stripPermissionOnlyData = <T extends Record<string, unknown>>(entry: T): T => {
+    let out: unknown = hasFilterChildren ? stripByFilterTree(entry, filterTree, ownMap) : entry;
+    if (hasPermPopStrip) {
+      out = stripNodeByMaps(out, permPopStripMap, ownMap);
+    }
+    return out as T;
   };
+
+  return { query, populate: mergedPopulate, stripPermissionOnlyData };
 }

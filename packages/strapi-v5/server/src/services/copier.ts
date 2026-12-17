@@ -73,6 +73,7 @@ export function createV5CopyPort(
         permissionQuery: await readPermissionQuery(),
         ownPopulate: populate,
         ...(model?.attributes ? { modelAttributes: model.attributes } : {}),
+        registry,
       });
       stripPermissionOnlyData = merged.stripPermissionOnlyData;
       const query = merged.query;
