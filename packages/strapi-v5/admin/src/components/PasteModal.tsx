@@ -32,6 +32,8 @@ export function PasteModal({ copier }: PasteModalProps) {
     state,
     pasteAvailability,
     selectedClip,
+    selectedClipDrift,
+    historyCompatibility,
     compatibleSlots,
     selectedSlotCompatibility,
     targetSlotItems,
@@ -173,6 +175,23 @@ export function PasteModal({ copier }: PasteModalProps) {
                       <Flex direction="column" alignItems="stretch" gap={2}>
                         {state.history.map((clip) => {
                           const isSelected = clip.clipId === selectedClip?.clipId;
+                          const compatStatus =
+                            historyCompatibility[clip.clipId]?.status ?? 'incompatible';
+                          const compatBadge =
+                            compatStatus === 'compatible'
+                              ? {
+                                  id: getTranslation('pasteModal.badgeCompatible'),
+                                  defaultMessage: 'Compatible',
+                                }
+                              : compatStatus === 'max_limit'
+                                ? {
+                                    id: getTranslation('pasteModal.badgeMaxLimit'),
+                                    defaultMessage: 'Max limit reached',
+                                  }
+                                : {
+                                    id: getTranslation('pasteModal.badgeIncompatible'),
+                                    defaultMessage: 'Incompatible',
+                                  };
                           return (
                             <Box
                               key={clip.clipId}
@@ -188,11 +207,14 @@ export function PasteModal({ copier }: PasteModalProps) {
                                   aria-pressed={isSelected}
                                 >
                                   <Flex direction="column" alignItems="flex-start" gap={1}>
-                                    <Flex gap={2} alignItems="center">
+                                    <Flex gap={2} alignItems="center" wrap="wrap">
                                       <Typography variant="omega" fontWeight="bold">
                                         {clip.previewLabel}
                                       </Typography>
                                       <Badge>{clip.componentUid}</Badge>
+                                      <Badge active={compatStatus === 'compatible'}>
+                                        {formatMessage(compatBadge)}
+                                      </Badge>
                                     </Flex>
                                     <Typography variant="pi" textColor="neutral600">
                                       {clip.sourceModelUid} · {clip.sourceSlot}
@@ -331,6 +353,28 @@ export function PasteModal({ copier }: PasteModalProps) {
                                 selectedSlotCompatibility.message && (
                                   <Alert variant="danger">{selectedSlotCompatibility.message}</Alert>
                                 )}
+
+                              {selectedClipDrift && selectedClipDrift.skippedFields.length > 0 && (
+                                <Alert
+                                  variant="default"
+                                  title={formatMessage({
+                                    id: getTranslation('pasteModal.schemaDriftTitle'),
+                                    defaultMessage: 'Schema Drift detected',
+                                  })}
+                                >
+                                  {formatMessage(
+                                    {
+                                      id: getTranslation('pasteModal.schemaDriftBody'),
+                                      defaultMessage:
+                                        '{count, plural, one {# incompatible field will be skipped} other {# incompatible fields will be skipped}}: {fields}. Remaining valid fields will still be pasted.',
+                                    },
+                                    {
+                                      count: selectedClipDrift.skippedFields.length,
+                                      fields: selectedClipDrift.skippedFields.join(', '),
+                                    },
+                                  )}
+                                </Alert>
+                              )}
 
                               {selectedSlotCompatibility?.compatible &&
                                 selectedSlotCompatibility.slotKind === 'single' &&
