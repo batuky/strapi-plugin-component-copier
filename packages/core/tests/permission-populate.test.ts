@@ -298,4 +298,28 @@ describe('mergePermissionQuery', () => {
       parentPage: { fields: ['id', 'title'] },
     });
   });
+
+  it('preserves a Dynamic Zone on fragment in ownPopulate when filter-derived requirements overlap the same slot', () => {
+    const merged = mergePermissionQuery({
+      permissionQuery: {
+        filters: { contentSections: { $notNull: true } },
+      },
+      ownPopulate: {
+        contentSections: {
+          on: {
+            'sections.hero': { populate: { primaryCta: true } },
+          },
+        },
+      },
+      modelAttributes: PAGE_ATTRIBUTES,
+    });
+
+    expect(merged.populate).toEqual({
+      contentSections: {
+        on: {
+          'sections.hero': { populate: { primaryCta: true } },
+        },
+      },
+    });
+  });
 });
