@@ -115,3 +115,29 @@ Deneme ortamı repo dışında: `D:\madde22\component-copier-lab`.
 - Projeler: `v4` (port 1447), `v5` (port 1557). İlgili Node sürümüyle `npm start` ile açılır.
 - Testler: `node probe.mjs v4|v5` (API), `node ui.mjs v4|v5` ve `node ui2run.mjs v4|v5` (tarayıcı). Tarayıcı testlerinden önce `KEY=strapi-plugin-component-copier:history:v1` ortam değişkeni verilmeli.
 - Çıktılar: `out-*.txt`, `ui-*.txt`, `ui2-*.txt`. Ekran görüntüleri: `shots/`.
+
+## Düzeltme sonrası doğrulama (v4 `1.1.1` / v5 `2.1.1`)
+
+Tarih: 17 Aralık 2026. Paketler `stage-release` ile hazırlandı, `npm pack` ile paketlendi ve lab projelerine kuruldu (Strapi 4.26.2 / Node 20.20.2 ve Strapi 5.67.0 / Node 22.23.4).
+
+| Kontrol | v4 | v5 |
+|---|---|---|
+| Author kendi kaydından kopyalıyor (#30) | Geçti | Geçti |
+| Author başkasının kaydından kopyalayamıyor, içerik dönmüyor (#30) | Geçti (403) | Geçti (404) |
+| Pano öğesinde `createdBy` yok (#30) | Geçti | Geçti |
+| Author kendi kaydına yapıştırıp kaydediyor, 3 ilişki de korunuyor (#31) | Geçti | Geçti |
+| Published sekmesinde yapıştırma kapalı, nedeni yazıyor (#32) | Yok | Geçti |
+| Salt okunur rolde yapıştırma kapalı, nedeni yazıyor (#32) | Geçti | Geçti |
+| Yalnızca oluşturabilen rol: mevcut kayıtta kapalı, yeni kayıtta açık (#32) | Geçti | Geçti |
+| Salt okunur formda kopyalama ve pano geçmişi açık (#32) | Geçti | Geçti |
+| İlişki rozeti yapıştırınca ve kaydedip yenileyince aynı: Draft, Published (#33) | Geçti | Geçti |
+| İlişki rozeti: Modified (#33) | Yok | Geçti |
+| Draft & Publish kapalı hedefte rozet yok (#33) | Geçti | Geçti |
+| Yapıştırmadan önce şema farkı uyarısı ve uyumluluk rozeti (#34) | Geçti | Geçti |
+| Bilinmeyen Main Field ile hazırlanmış istek (#35) | 200 | 200 |
+
+**Bilinen sınır (v4):** Strapi v4 düzenleme ekranında koşullu `update` iznini açık kayda göre değerlendirmiyor ve Kaydet'i açık bırakıyor. Yapıştırma da buna uyuyor; istek kaydederken reddediliyor.
+
+**Canlı denenmeyenler:** tekil tipler (single type), çok dilli içerik (Locale Resolution) ve `createdBy` dışındaki izin koşulları yalnızca otomatik testlerle doğrulandı.
+
+Tekrar denemek için: `node probe.mjs v4|v5`, `node ui.mjs v4|v5`, `node verify.mjs v4|v5`. Çıktılar: `final-*.txt`, ekran görüntüleri: `shots/final-*.png`. Strapi art arda girişleri sınırladığı için (429) çalıştırmalar arasında birkaç dakika bekleyin.
