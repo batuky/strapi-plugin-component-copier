@@ -3,6 +3,7 @@ import {
   DEFAULT_MAX_HISTORY_ITEMS,
   copySlotItem,
   isPlainObject,
+  mergePermissionQuery,
   type CopyPort,
   type SlotCopyResult,
 } from '@strapi-plugin-component-copier/core';
@@ -47,8 +48,10 @@ export function createV4CopyPort(
   strapi: StrapiV4Instance,
   { modelUid, entryId, locale, permissionChecker }: V4CopyPortOptions,
 ): CopyPort {
+  const registry = buildSchemaRegistryFromStrapi(strapi);
   const isSingleType = strapi.contentTypes[modelUid]?.kind === 'singleType';
   let permissionQuery: Promise<Record<string, unknown>> | undefined;
+  let stripPermissionOnlyData = <T extends Record<string, unknown>>(entry: T): T => entry;
 
   // Obtain row-level permission filters without passing server-built populate through
   // Strapi v4's query sanitizer (matching @strapi/plugin-content-manager's own controller,
@@ -60,9 +63,16 @@ export function createV4CopyPort(
 
   return {
     strapiMajor: 4,
-    registry: buildSchemaRegistryFromStrapi(strapi),
+    registry,
     async fetchSourceEntry(populate) {
-      const params: Record<string, unknown> = { ...(await readPermissionQuery()), populate };
+      const merged = mergePermissionQuery({
+        permissionQuery: await readPermissionQuery(),
+        ownPopulate: populate,
+        modelAttributes: registry.contentTypes[modelUid]?.attributes,
+        registry,
+      });
+      stripPermissionOnlyData = merged.stripPermissionOnlyData;
+      const params = merged.query;
       if (isSingleType) {
         const result = await strapi.entityService.findMany(modelUid, {
           ...params,
@@ -82,7 +92,8 @@ export function createV4CopyPort(
     // Strapi v4 CASL rules store leaf paths for components (e.g. "metadata.metaTitle"), not the
     // bare component attribute name, so sanitizeOutput (not cannot.read(entry, slot)) is the
     // canonical field-level check, matching @strapi/plugin-content-manager's own controller.
-    sanitizeOutput: (entry) => permissionChecker.sanitizeOutput(entry),
+    sanitizeOutput: async (entry) =>
+      stripPermissionOnlyData(await permissionChecker.sanitizeOutput(entry)),
     mainFieldFor: createV4MainFieldLookup(strapi),
   };
 }

@@ -2,6 +2,7 @@ import {
   DEFAULT_MAX_DEPTH,
   getComponentSlots,
   type AttributeSchema,
+  type ClipboardItemV1,
   type ContentTypeSchema,
   type CopierWarning,
   type ExternalRef,
@@ -52,6 +53,27 @@ export interface SchemaDriftResult {
   externalRefs: ExternalRef[];
   warnings: CopierWarning[];
   skippedFields: string[];
+}
+
+export type ClipCompatibilityStatus = 'compatible' | 'max_limit' | 'incompatible';
+
+export interface ClipCompatibilitySummary {
+  status: ClipCompatibilityStatus;
+  slots: SlotCompatibilityResult[];
+}
+
+export interface SummarizeHistoryCompatibilityOptions {
+  history: readonly Pick<ClipboardItemV1, 'clipId' | 'componentUid'>[];
+  targetSchema: ContentTypeSchema;
+  currentSlotValues?: Record<string, unknown>;
+}
+
+export interface PreviewSchemaDriftOptions {
+  clip: Pick<ClipboardItemV1, 'componentUid' | 'data' | 'externalRefs'> | null;
+  registry: SchemaRegistry;
+  compatibleSlots: readonly SlotCompatibilityResult[];
+  selectedTargetSlot?: string | null;
+  maxDepth?: number;
 }
 
 function joinPath(prefix: string, segment: string): string {
@@ -507,4 +529,61 @@ export function reconcileSchemaDrift(options: ReconcileSchemaDriftOptions): Sche
     warnings,
     skippedFields,
   };
+}
+
+export function summarizeHistoryCompatibility(
+  options: SummarizeHistoryCompatibilityOptions,
+): Record<string, ClipCompatibilitySummary> {
+  const { history, targetSchema, currentSlotValues } = options;
+  const map: Record<string, ClipCompatibilitySummary> = {};
+
+  for (const clip of history) {
+    const candidateSlots = findCompatibleSlots({
+      targetSchema,
+      componentUid: clip.componentUid,
+      currentSlotValues,
+    });
+    let status: ClipCompatibilityStatus = 'incompatible';
+    if (candidateSlots.some((s) => s.compatible)) {
+      status = 'compatible';
+    } else if (candidateSlots.some((s) => s.blockedReason === 'MAX_LIMIT_REACHED')) {
+      status = 'max_limit';
+    }
+    map[clip.clipId] = { status, slots: candidateSlots };
+  }
+
+  return map;
+}
+
+export function previewSchemaDrift(
+  options: PreviewSchemaDriftOptions,
+): SchemaDriftResult | null {
+  const { clip, registry, compatibleSlots, selectedTargetSlot, maxDepth } = options;
+  if (!clip) {
+    return null;
+  }
+
+  const validSlots = compatibleSlots.filter((s) => s.compatible);
+  const activeSlot =
+    selectedTargetSlot !== undefined
+      ? selectedTargetSlot
+        ? validSlots.find((s) => s.slotName === selectedTargetSlot)
+        : validSlots.length === 1
+          ? validSlots[0]
+          : undefined
+      : validSlots[0];
+
+  if (!activeSlot) {
+    return null;
+  }
+
+  const drift = reconcileSchemaDrift({
+    registry,
+    componentUid: clip.componentUid,
+    data: clip.data,
+    externalRefs: clip.externalRefs,
+    maxDepth,
+  });
+
+  return drift.skippedFields.length > 0 ? drift : null;
 }

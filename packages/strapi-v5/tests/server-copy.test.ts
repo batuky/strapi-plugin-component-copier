@@ -43,6 +43,28 @@ function createFakeStrapi(options: FakeStrapiOptions = {}) {
   const findFirstCalls: Array<{ uid: string; params: Doc }> = [];
   const sanitizedQueryCalls: Doc[] = [];
 
+  const requestsCreatedBy = (populate: unknown): boolean => {
+    if (populate === '*' || populate === 'createdBy') {
+      return true;
+    }
+    if (Array.isArray(populate)) {
+      return populate.some((item) => item === '*' || item === 'createdBy');
+    }
+    if (typeof populate === 'object' && populate !== null) {
+      const val = (populate as Record<string, unknown>)['createdBy'];
+      return val !== undefined && val !== false && val !== null;
+    }
+    return false;
+  };
+
+  const projectForPopulate = (doc: Doc, params: Doc): Doc => {
+    const clone = structuredClone(doc);
+    if ('createdBy' in clone && !requestsCreatedBy(params['populate'])) {
+      delete clone['createdBy'];
+    }
+    return clone;
+  };
+
   const matches = (doc: Doc, params: Doc) =>
     (params['status'] === undefined || doc['status'] === params['status']) &&
     (params['locale'] === undefined || doc['locale'] === params['locale']);
@@ -95,12 +117,12 @@ function createFakeStrapi(options: FakeStrapiOptions = {}) {
         const found = (documents[uid] ?? []).find(
           (doc) => doc['documentId'] === params['documentId'] && matches(doc, params),
         );
-        return found ? structuredClone(found) : null;
+        return found ? projectForPopulate(found, params) : null;
       },
       findFirst: async (params: Doc) => {
         findFirstCalls.push({ uid, params });
         const found = (documents[uid] ?? []).find((doc) => matches(doc, params));
-        return found ? structuredClone(found) : null;
+        return found ? projectForPopulate(found, params) : null;
       },
     }),
   };
@@ -479,5 +501,177 @@ describe('Strapi v5 copy endpoint (port contract + smoke)', () => {
         items: [expect.objectContaining({ documentId: 'art-1', mainField: 'article-slug' })],
       }),
     );
+  });
+
+  describe('row-level read conditions (e.g. Author "Is creator")', () => {
+    const authorOptions = {
+      sanitizedQueryRead: (query: Doc) => ({
+        ...query,
+        filters: { $and: [{ createdBy: { id: { $eq: 7 } } }] },
+      }),
+      canReadEntity: (entity: Doc) =>
+        (entity['createdBy'] as { id?: number } | undefined)?.id === 7,
+    };
+
+    it('allows copying from a collection-type entry the Author created, populates only the requested slot + permission relation, and never leaks createdBy', async () => {
+      const fake = createFakeStrapi({
+        ...authorOptions,
+        documents: {
+          'api::page.page': [
+            {
+              ...heroPage,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+          ],
+        },
+      });
+      const ctx = createFakeCtx(dzCopyBody({ locale: 'en', status: 'draft' }));
+
+      await controllerFor(fake).copy(ctx as never);
+
+      expect(ctx.status).toBe(200);
+      const populateKeys = Object.keys(fake.findOneCalls[0]!.params['populate'] as Doc).sort();
+      expect(populateKeys).toEqual(['createdBy', 'sections']);
+      expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
+      expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
+    });
+
+    it('refuses copying from a collection-type entry created by someone else without disclosing Component Slot content', async () => {
+      const fake = createFakeStrapi({
+        ...authorOptions,
+        documents: {
+          'api::page.page': [
+            {
+              ...heroPage,
+              id: 11,
+              documentId: 'page-other-owner',
+              createdBy: { id: 99, email: 'other@example.com' },
+              sections: [{ id: 1, __component: 'sections.hero', title: 'Secret Other Title' }],
+            },
+          ],
+        },
+      });
+      const ctx = createFakeCtx(dzCopyBody({ documentId: 'page-other-owner' }));
+
+      await controllerFor(fake).copy(ctx as never);
+
+      expect(ctx.status).toBe(403);
+      expect(JSON.stringify(ctx.body)).not.toContain('Secret Other Title');
+    });
+
+    it('applies the same row-level condition handling to single types (own succeeds without leaking createdBy, other refused without disclosure)', async () => {
+      const ownFake = createFakeStrapi({
+        ...authorOptions,
+        documents: {
+          'api::homepage.homepage': [
+            {
+              id: 1,
+              documentId: 'home-doc-1',
+              status: 'draft',
+              createdBy: { id: 7, email: 'author@example.com' },
+              metadata: { id: 50, metaTitle: 'Author Homepage SEO' },
+            },
+          ],
+        },
+      });
+      const ownCtx = createFakeCtx({
+        modelUid: 'api::homepage.homepage',
+        slotName: 'metadata',
+        slotKind: 'single',
+        status: 'draft',
+        sourceOrigin: 'https://cms.example.com',
+      });
+      await controllerFor(ownFake).copy(ownCtx as never);
+
+      expect(ownCtx.status).toBe(200);
+      const populateKeys = Object.keys(ownFake.findFirstCalls[0]!.params['populate'] as Doc).sort();
+      expect(populateKeys).toEqual(['createdBy', 'metadata']);
+      expect(JSON.stringify(ownCtx.body)).not.toContain('createdBy');
+
+      const otherFake = createFakeStrapi({
+        ...authorOptions,
+        documents: {
+          'api::homepage.homepage': [
+            {
+              id: 2,
+              documentId: 'home-doc-2',
+              status: 'draft',
+              createdBy: { id: 99, email: 'other@example.com' },
+              metadata: { id: 51, metaTitle: 'Secret Single Type SEO' },
+            },
+          ],
+        },
+      });
+      const otherCtx = createFakeCtx({
+        modelUid: 'api::homepage.homepage',
+        slotName: 'metadata',
+        slotKind: 'single',
+        status: 'draft',
+        sourceOrigin: 'https://cms.example.com',
+      });
+      await controllerFor(otherFake).copy(otherCtx as never);
+
+      expect(otherCtx.status).toBe(403);
+      expect(JSON.stringify(otherCtx.body)).not.toContain('Secret Single Type SEO');
+    });
+
+    it('loads root scalar condition fields naturally during Copy (no root fields restriction) without leaking them', async () => {
+      const fake = createFakeStrapi({
+        sanitizedQueryRead: (query) => ({
+          ...query,
+          filters: { $and: [{ visibility: { $eq: 'public' } }] },
+        }),
+        canReadEntity: (entity) => entity['visibility'] === 'public',
+        documents: {
+          'api::page.page': [
+            {
+              id: 10,
+              documentId: 'page-pub',
+              locale: 'en',
+              status: 'draft',
+              visibility: 'public',
+              sections: [{ id: 1, __component: 'sections.hero', heading: 'Public Hero' }],
+            },
+            {
+              id: 11,
+              documentId: 'page-int',
+              locale: 'en',
+              status: 'draft',
+              visibility: 'internal',
+              sections: [{ id: 2, __component: 'sections.hero', heading: 'Internal Hero' }],
+            },
+          ],
+        },
+      });
+      const ctrl = controllerFor(fake);
+
+      const okCtx = createFakeCtx({
+        modelUid: 'api::page.page',
+        documentId: 'page-pub',
+        locale: 'en',
+        status: 'draft',
+        slotName: 'sections',
+        slotKind: 'dynamiczone',
+        index: 0,
+        sourceOrigin: 'https://cms.example.com',
+      });
+      await ctrl.copy(okCtx as never);
+      expect(okCtx.status).toBe(200);
+      expect(fake.findOneCalls[0]!.params['fields']).toBeUndefined();
+      expect(JSON.stringify(okCtx.body)).not.toContain('visibility');
+
+      const deniedCtx = createFakeCtx({
+        modelUid: 'api::page.page',
+        documentId: 'page-int',
+        locale: 'en',
+        status: 'draft',
+        slotName: 'sections',
+        slotKind: 'dynamiczone',
+        index: 0,
+        sourceOrigin: 'https://cms.example.com',
+      });
+      await ctrl.copy(deniedCtx as never);
+      expect(deniedCtx.status).toBe(403);
+    });
   });
 });

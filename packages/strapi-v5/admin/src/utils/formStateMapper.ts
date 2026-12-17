@@ -3,9 +3,12 @@ import {
   deepClone,
   isPlainObject,
   resolveMainField,
+  type ContentTypeSchema,
   type ExternalMediaRef,
   type ExternalRef,
   type ExternalRelationRef,
+  type RelationTargetRefItem,
+  type RelationTargetStatus,
   type SchemaRegistry,
   type SlotKind,
 } from '@strapi-plugin-component-copier/core';
@@ -71,6 +74,25 @@ function formatMediaForV5(ref: ExternalMediaRef): unknown {
     : null;
 }
 
+function resolveV5RelationStatus(
+  item: RelationTargetRefItem,
+  targetSchema: ContentTypeSchema | undefined,
+): RelationTargetStatus | undefined {
+  if (item.status !== undefined) {
+    return item.status;
+  }
+  if (targetSchema?.options?.draftAndPublish === false) {
+    return undefined;
+  }
+  if (typeof item.publishedAt === 'string' && item.publishedAt.length > 0) {
+    return 'published';
+  }
+  if (item.publishedAt === null) {
+    return 'draft';
+  }
+  return undefined;
+}
+
 function formatRelationForV5(
   ref: ExternalRelationRef,
   registry: SchemaRegistry,
@@ -84,13 +106,14 @@ function formatRelationForV5(
     return { connect: [], disconnect: [] };
   }
 
-  const mainFieldName = ref.mainFieldName ?? resolveMainField(registry.contentTypes[ref.targetUid]);
+  const targetSchema = registry.contentTypes[ref.targetUid];
+  const mainFieldName = ref.mainFieldName ?? resolveMainField(targetSchema);
   const keys = generateNKeysBetween(null, null, items.length);
   const connect = items.map((item, idx) => {
     const locale = item.locale ?? null;
     const label =
       item.mainField ?? item.documentId ?? (item.id !== undefined ? String(item.id) : '');
-    const status = item.publishedAt ? 'published' : 'draft';
+    const status = resolveV5RelationStatus(item, targetSchema);
     const localeQuery = locale ? `?plugins[i18n][locale]=${encodeURIComponent(locale)}` : '';
     const href = item.documentId
       ? `../collection-types/${ref.targetUid}/${item.documentId}${localeQuery}`
@@ -100,7 +123,7 @@ function formatRelationForV5(
       ...(item.id !== undefined ? { id: item.id } : {}),
       ...(item.documentId !== undefined ? { documentId: item.documentId } : {}),
       locale,
-      status,
+      ...(status !== undefined ? { status } : {}),
       ...(mainFieldName && item.mainField !== undefined
         ? { [mainFieldName]: item.mainField }
         : item.mainField !== undefined

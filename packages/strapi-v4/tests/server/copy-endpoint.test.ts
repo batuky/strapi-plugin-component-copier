@@ -384,4 +384,141 @@ describe('Strapi v4 copy endpoint (port contract + smoke)', () => {
       }),
     );
   });
+
+  describe('row-level read conditions (e.g. Author "Is creator")', () => {
+    const authorPermissions = {
+      sanitizedQueryRead: (query: Record<string, unknown>) => ({
+        ...query,
+        filters: { $and: [{ createdBy: { id: { $eq: 7 } } }] },
+      }),
+      canReadEntity: (entity: Record<string, unknown>) =>
+        (entity['createdBy'] as { id?: number } | undefined)?.id === 7,
+    };
+
+    it('allows copying from a collection-type entry the Author created, populates only the requested slot + permission relation, and never leaks createdBy', async () => {
+      const runtime = createFakeStrapiV4Runtime({
+        permissions: authorPermissions,
+        entries: {
+          'api::page.page': {
+            10: {
+              ...heroPage,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+          },
+        },
+      });
+      const ctrl = mountController(runtime);
+      const ctx = createFakeKoaContext(dzCopyBody({ entryId: 10 }));
+
+      await ctrl.copy(ctx as never);
+
+      expect(ctx.status).toBe(200);
+      const populateKeys = Object.keys(
+        runtime.findOneCalls[0]!.params['populate'] as Record<string, unknown>,
+      ).sort();
+      expect(populateKeys).toEqual(['contentSections', 'createdBy']);
+      expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
+      expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
+    });
+
+    it('refuses copying from a collection-type entry created by someone else without disclosing Component Slot content', async () => {
+      const runtime = createFakeStrapiV4Runtime({
+        permissions: authorPermissions,
+        entries: {
+          'api::page.page': {
+            11: {
+              id: 11,
+              locale: 'tr',
+              createdBy: { id: 99, email: 'other@example.com' },
+              contentSections: [
+                { id: 1, __component: 'sections.hero', heading: 'Secret Other Heading' },
+              ],
+            },
+          },
+        },
+      });
+      const ctrl = mountController(runtime);
+      const ctx = createFakeKoaContext(dzCopyBody({ entryId: 11 }));
+
+      await ctrl.copy(ctx as never);
+
+      expect(ctx.status).toBe(403);
+      expect(JSON.stringify(ctx.body)).not.toContain('Secret Other Heading');
+    });
+
+    it('applies the same row-level condition handling to single types (own succeeds without leaking createdBy, other refused without disclosure)', async () => {
+      const ownRuntime = createFakeStrapiV4Runtime({
+        singleTypes: ['api::page.page'],
+        permissions: authorPermissions,
+        entries: {
+          'api::page.page': {
+            10: {
+              ...heroPage,
+              createdBy: { id: 7, email: 'author@example.com' },
+            },
+          },
+        },
+      });
+      const ownCtx = createFakeKoaContext(dzCopyBody({ entryId: undefined, locale: 'tr' }));
+      await mountController(ownRuntime).copy(ownCtx as never);
+
+      expect(ownCtx.status).toBe(200);
+      const populateKeys = Object.keys(
+        ownRuntime.findOneCalls[0]!.params['populate'] as Record<string, unknown>,
+      ).sort();
+      expect(populateKeys).toEqual(['contentSections', 'createdBy']);
+      expect(JSON.stringify(ownCtx.body)).not.toContain('createdBy');
+
+      const otherRuntime = createFakeStrapiV4Runtime({
+        singleTypes: ['api::page.page'],
+        permissions: authorPermissions,
+        entries: {
+          'api::page.page': {
+            11: {
+              id: 11,
+              locale: 'tr',
+              createdBy: { id: 99, email: 'other@example.com' },
+              contentSections: [
+                { id: 1, __component: 'sections.hero', heading: 'Secret Single Type Heading' },
+              ],
+            },
+          },
+        },
+      });
+      const otherCtx = createFakeKoaContext(dzCopyBody({ entryId: undefined, locale: 'tr' }));
+      await mountController(otherRuntime).copy(otherCtx as never);
+
+      expect(otherCtx.status).toBe(403);
+      expect(JSON.stringify(otherCtx.body)).not.toContain('Secret Single Type Heading');
+    });
+
+    it('loads root scalar condition fields naturally during Copy (no root fields restriction) without leaking them', async () => {
+      const runtime = createFakeStrapiV4Runtime({
+        permissions: {
+          sanitizedQueryRead: (query) => ({
+            ...query,
+            filters: { $and: [{ visibility: { $eq: 'public' } }] },
+          }),
+          canReadEntity: (entity) => entity['visibility'] === 'public',
+        },
+        entries: {
+          'api::page.page': {
+            10: { ...heroPage, visibility: 'public' },
+            11: { ...heroPage, id: 11, visibility: 'internal' },
+          },
+        },
+      });
+      const ctrl = mountController(runtime);
+
+      const okCtx = createFakeKoaContext(dzCopyBody({ entryId: 10 }));
+      await ctrl.copy(okCtx as never);
+      expect(okCtx.status).toBe(200);
+      expect(runtime.findOneCalls[0]!.params['fields']).toBeUndefined();
+      expect(JSON.stringify(okCtx.body)).not.toContain('visibility');
+
+      const deniedCtx = createFakeKoaContext(dzCopyBody({ entryId: 11 }));
+      await ctrl.copy(deniedCtx as never);
+      expect(deniedCtx.status).toBe(403);
+    });
+  });
 });

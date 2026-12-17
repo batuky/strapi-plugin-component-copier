@@ -208,6 +208,116 @@ export function createV4SchemaFixtures(): SchemaRegistry {
   };
 }
 
+function requestsCreatedBy(populate: unknown): boolean {
+  if (populate === '*' || populate === 'createdBy') {
+    return true;
+  }
+  if (Array.isArray(populate)) {
+    return populate.some((item) => item === '*' || item === 'createdBy');
+  }
+  if (typeof populate === 'object' && populate !== null) {
+    const val = (populate as Record<string, unknown>)['createdBy'];
+    return val !== undefined && val !== false && val !== null;
+  }
+  return false;
+}
+
+function extractIdInFilter(filters: Record<string, unknown> | undefined): Array<number | string> | null {
+  if (!filters) {
+    return null;
+  }
+  const direct = filters['id'] as { $in?: Array<number | string> } | undefined;
+  if (direct && Array.isArray(direct.$in)) {
+    return direct.$in;
+  }
+  if (Array.isArray(filters['$and'])) {
+    for (const branch of filters['$and']) {
+      if (typeof branch === 'object' && branch !== null) {
+        const found = extractIdInFilter(branch as Record<string, unknown>);
+        if (found) {
+          return found;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function projectFieldsAndRelations(
+  raw: Record<string, unknown>,
+  fields: unknown,
+  populate: unknown,
+): Record<string, unknown> {
+  const clone = structuredClone(raw);
+  const wantsCreatedBy = requestsCreatedBy(populate);
+
+  if (Array.isArray(fields)) {
+    const allowed = new Set<string>(fields.filter((f): f is string => typeof f === 'string'));
+    const projected: Record<string, unknown> = {};
+    for (const key of allowed) {
+      if (key in clone) {
+        projected[key] = clone[key];
+      }
+    }
+    if ('createdBy' in clone && wantsCreatedBy) {
+      projected['createdBy'] = clone['createdBy'];
+    }
+    if ('localizations' in clone) {
+      const locPop =
+        typeof populate === 'object' && populate !== null && !Array.isArray(populate)
+          ? (populate as Record<string, unknown>)['localizations']
+          : undefined;
+      if (locPop && Array.isArray(clone['localizations'])) {
+        const locFields =
+          typeof locPop === 'object' && locPop !== null
+            ? (locPop as Record<string, unknown>)['fields']
+            : undefined;
+        const locInnerPop =
+          typeof locPop === 'object' && locPop !== null
+            ? (locPop as Record<string, unknown>)['populate']
+            : undefined;
+        projected['localizations'] = clone['localizations'].map((loc) =>
+          typeof loc === 'object' && loc !== null
+            ? projectFieldsAndRelations(loc as Record<string, unknown>, locFields, locInnerPop)
+            : loc,
+        );
+      }
+    }
+    return projected;
+  }
+
+  if ('createdBy' in clone && !wantsCreatedBy) {
+    delete clone['createdBy'];
+  }
+  if (Array.isArray(clone['localizations'])) {
+    const locPop =
+      typeof populate === 'object' && populate !== null && !Array.isArray(populate)
+        ? (populate as Record<string, unknown>)['localizations']
+        : undefined;
+    const locFields =
+      typeof locPop === 'object' && locPop !== null
+        ? (locPop as Record<string, unknown>)['fields']
+        : undefined;
+    const locInnerPop =
+      typeof locPop === 'object' && locPop !== null
+        ? (locPop as Record<string, unknown>)['populate']
+        : undefined;
+    clone['localizations'] = clone['localizations'].map((loc) =>
+      typeof loc === 'object' && loc !== null
+        ? projectFieldsAndRelations(loc as Record<string, unknown>, locFields, locInnerPop)
+        : loc,
+    );
+  }
+  return clone;
+}
+
+function projectEntryForPopulate(
+  raw: Record<string, unknown>,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  return projectFieldsAndRelations(raw, params['fields'], params['populate']);
+}
+
 export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = {}) {
   const schema = createV4SchemaFixtures();
   const findOneCalls: FakeFindOneCall[] = [];
@@ -318,20 +428,21 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
           return null;
         }
         // ORM populate semantics (e.g. Dynamic Zone filtering by `on`) are modelled once, by
-        // core's fake copy port; this fake only records the call shape.
-        return structuredClone(raw);
+        // core's fake copy port; this fake only records the call shape and omits `createdBy`
+        // unless it was requested in `populate` (matching real Strapi v4).
+        return projectEntryForPopulate(raw, params);
       },
       async findMany(uid: string, params: Record<string, unknown> = {}) {
         findManyCalls.push({ uid, params });
         const filters = params['filters'] as Record<string, unknown> | undefined;
-        const idFilter = filters?.['id'] as { $in?: Array<number | string> } | undefined;
+        const idIn = extractIdInFilter(filters);
         const modelEntries = entries[uid];
 
-        if (idFilter && Array.isArray(idFilter.$in)) {
+        if (idIn) {
           if (!modelEntries) {
             return [];
           }
-          const wantedIds = new Set(idFilter.$in.map((id) => Number(id)));
+          const wantedIds = new Set(idIn.map((id) => Number(id)));
           const modelDef = contentTypes[uid];
           const isLocalized =
             (modelDef?.['pluginOptions'] as { i18n?: { localized?: boolean } } | undefined)?.i18n
@@ -350,7 +461,7 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
                 continue;
               }
             }
-            matched.push(structuredClone(entry));
+            matched.push(projectEntryForPopulate(entry, params));
           }
           return matched;
         }
@@ -360,7 +471,8 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
         if (!modelEntries) {
           return null;
         }
-        return Object.values(modelEntries)[0] ?? null;
+        const first = Object.values(modelEntries)[0];
+        return first ? projectEntryForPopulate(first, params) : null;
       },
     },
     plugin(name: string) {

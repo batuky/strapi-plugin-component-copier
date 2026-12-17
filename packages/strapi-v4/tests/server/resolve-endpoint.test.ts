@@ -104,6 +104,58 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
     expect(body.warnings.map((w) => w.code)).toEqual(['MISSING_MEDIA_ASSET', 'MISSING_LOCALE_TARGET']);
   });
 
+  it('ignores an unknown client-supplied mainFieldName when componentUid is omitted and the target has no string fields', async () => {
+    const runtime = createFakeStrapiV4Runtime({
+      entries: {
+        'api::counter.counter': { 7: { id: 7, value: 99 } },
+      },
+    });
+    runtime.strapi.contentTypes['api::counter.counter'] = {
+      uid: 'api::counter.counter',
+      kind: 'collectionType',
+      options: { draftAndPublish: false },
+      pluginOptions: { i18n: { localized: false } },
+      attributes: { value: { type: 'integer' } },
+      info: { displayName: 'Counter' },
+    };
+    const ctrl = mountController(runtime);
+    const ctx = createFakeKoaContext({
+      targetModelUid: 'api::page.page',
+      sourceLocale: null,
+      targetLocale: null,
+      externalRefs: [
+        {
+          kind: 'relation',
+          path: 'counter',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          mainFieldName: 'removedField',
+          items: [{ id: 7 }],
+        },
+      ],
+    });
+
+    await ctrl.resolve(ctx as never);
+
+    expect(ctx.status).toBe(200);
+    expect(runtime.findManyCalls).toHaveLength(1);
+    expect(runtime.findManyCalls[0]!.params['fields']).toEqual(['id']);
+    expect(ctx.body).toEqual({
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'counter',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          items: [{ id: 7 }],
+        },
+      ],
+      warnings: [],
+    });
+  });
+
   it('answers 403 without admin userAbility or target-model read permission, 400 for an invalid body and 404 for an unknown target model, without querying', async () => {
     const denied = createFakeStrapiV4Runtime({ permissions: { canReadModel: false } });
     const deniedCtrl = mountController(denied);
@@ -364,6 +416,284 @@ describe('Strapi v4 resolve endpoint (port contract + smoke)', () => {
         mainField: 'blog-slug',
         publishedAt: null,
         locale: 'en',
+      });
+    });
+
+    describe('row-level read conditions (Author "Is creator")', () => {
+      const authorPermissions = {
+        sanitizedQueryRead: (query: Record<string, unknown>) => ({
+          ...query,
+          filters: query['filters']
+            ? { $and: [query['filters'], { createdBy: { id: { $eq: 7 } } }] }
+            : { $and: [{ createdBy: { id: { $eq: 7 } } }] },
+        }),
+        canReadEntity: (entity: Record<string, unknown>) =>
+          (entity['createdBy'] as { id?: number } | undefined)?.id === 7,
+      };
+
+      it('keeps Relation Targets created by the Author, drops unreadable ones with a warning, and never leaks createdBy', async () => {
+        const runtime = createFakeStrapiV4Runtime({
+          permissions: authorPermissions,
+          entries: {
+            'api::tag.tag': {
+              1: { id: 1, name: 'Own Tag A', createdBy: { id: 7, email: 'author@example.com' } },
+              2: { id: 2, name: 'Own Tag B', createdBy: { id: 7, email: 'author@example.com' } },
+              3: { id: 3, name: 'Other Tag', createdBy: { id: 99, email: 'other@example.com' } },
+            },
+          },
+        });
+        const ctrl = mountController(runtime);
+        const ctx = createFakeKoaContext({
+          targetModelUid: 'api::page.page',
+          sourceLocale: null,
+          targetLocale: null,
+          externalRefs: [
+            {
+              kind: 'relation',
+              path: 'tags',
+              targetUid: 'api::tag.tag',
+              relationType: 'oneToMany',
+              isLocalizedTarget: false,
+              items: [{ id: 1 }, { id: 2 }, { id: 3 }],
+            },
+          ],
+        });
+
+        await ctrl.resolve(ctx as never);
+
+        expect(ctx.status).toBe(200);
+        const body = ctx.body as { resolvedRefs: ExternalRef[]; warnings: CopierWarning[] };
+        expect(body.resolvedRefs).toEqual([
+          expect.objectContaining({
+            kind: 'relation',
+            path: 'tags',
+            items: [
+              { id: 1, mainField: 'Own Tag A' },
+              { id: 2, mainField: 'Own Tag B' },
+            ],
+          }),
+        ]);
+        expect(body.warnings.map((w) => w.code)).toEqual(['MISSING_RELATION_TARGET']);
+        expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
+        expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
+      });
+
+      it('applies row-level read conditions to target-locale counterparts through localizations without leaking createdBy', async () => {
+        const runtime = createFakeStrapiV4Runtime({
+          permissions: authorPermissions,
+          entries: {
+            'api::blog.blog': {
+              101: {
+                id: 101,
+                title: 'Own TR',
+                locale: 'tr',
+                publishedAt: null,
+                createdBy: { id: 7, email: 'author@example.com' },
+                localizations: [
+                  {
+                    id: 201,
+                    title: 'Own EN',
+                    locale: 'en',
+                    publishedAt: '2026-02-01T00:00:00.000Z',
+                    createdBy: { id: 7, email: 'author@example.com' },
+                  },
+                ],
+              },
+              102: {
+                id: 102,
+                title: 'Own TR, Other EN',
+                locale: 'tr',
+                publishedAt: null,
+                createdBy: { id: 7, email: 'author@example.com' },
+                localizations: [
+                  {
+                    id: 202,
+                    title: 'Other EN',
+                    locale: 'en',
+                    publishedAt: null,
+                    createdBy: { id: 99, email: 'other@example.com' },
+                  },
+                ],
+              },
+              103: {
+                id: 103,
+                title: 'Other TR',
+                locale: 'tr',
+                publishedAt: null,
+                createdBy: { id: 99, email: 'other@example.com' },
+                localizations: [
+                  {
+                    id: 203,
+                    title: 'Own EN on unreadable TR',
+                    locale: 'en',
+                    publishedAt: null,
+                    createdBy: { id: 7, email: 'author@example.com' },
+                  },
+                ],
+              },
+            },
+          },
+        });
+        const ctrl = mountController(runtime);
+        const ctx = createFakeKoaContext({
+          targetModelUid: 'api::page.page',
+          sourceLocale: 'tr',
+          targetLocale: 'en',
+          externalRefs: [
+            {
+              kind: 'relation',
+              path: 'selectedBlogs',
+              targetUid: 'api::blog.blog',
+              relationType: 'oneToMany',
+              isLocalizedTarget: true,
+              items: [{ id: 101 }, { id: 102 }, { id: 103 }],
+            },
+          ],
+        });
+
+        await ctrl.resolve(ctx as never);
+
+        expect(ctx.status).toBe(200);
+        const body = ctx.body as { resolvedRefs: ExternalRef[]; warnings: CopierWarning[] };
+        expect(body.resolvedRefs).toEqual([
+          expect.objectContaining({
+            kind: 'relation',
+            path: 'selectedBlogs',
+            items: [
+              { id: 201, mainField: 'Own EN', publishedAt: '2026-02-01T00:00:00.000Z', locale: 'en' },
+            ],
+          }),
+        ]);
+        expect(body.warnings.map((w) => w.code).sort()).toEqual([
+          'MISSING_LOCALE_TARGET',
+          'MISSING_RELATION_TARGET',
+        ]);
+        expect(JSON.stringify(ctx.body)).not.toContain('createdBy');
+        expect(JSON.stringify(ctx.body)).not.toContain('author@example.com');
+      });
+
+      it('loads root scalar condition fields for main lookup and localizations counterparts, and strips them before the response', async () => {
+        const scalarPermissions = {
+          sanitizedQueryRead: (query: Record<string, unknown>) => ({
+            ...query,
+            filters: query['filters']
+              ? { $and: [query['filters'], { visibility: { $eq: 'public' } }] }
+              : { $and: [{ visibility: { $eq: 'public' } }] },
+          }),
+          canReadEntity: (entity: Record<string, unknown>) => entity['visibility'] === 'public',
+        };
+
+        // Main lookup (non-localized)
+        const mainRuntime = createFakeStrapiV4Runtime({
+          permissions: scalarPermissions,
+          entries: {
+            'api::tag.tag': {
+              1: { id: 1, name: 'Public Tag', visibility: 'public' },
+              2: { id: 2, name: 'Internal Tag', visibility: 'internal' },
+            },
+          },
+        });
+        const mainCtrl = mountController(mainRuntime);
+        const mainCtx = createFakeKoaContext({
+          targetModelUid: 'api::page.page',
+          sourceLocale: null,
+          targetLocale: null,
+          externalRefs: [
+            {
+              kind: 'relation',
+              path: 'tags',
+              targetUid: 'api::tag.tag',
+              relationType: 'oneToMany',
+              isLocalizedTarget: false,
+              items: [{ id: 1 }, { id: 2 }],
+            },
+          ],
+        });
+
+        await mainCtrl.resolve(mainCtx as never);
+
+        expect(mainCtx.status).toBe(200);
+        const mainBody = mainCtx.body as { resolvedRefs: ExternalRef[]; warnings: CopierWarning[] };
+        expect(mainBody.resolvedRefs).toEqual([
+          expect.objectContaining({
+            kind: 'relation',
+            path: 'tags',
+            items: [{ id: 1, mainField: 'Public Tag' }],
+          }),
+        ]);
+        expect(mainBody.warnings.map((w) => w.code)).toEqual(['MISSING_RELATION_TARGET']);
+        expect(JSON.stringify(mainCtx.body)).not.toContain('visibility');
+
+        // Target-locale counterparts via localizations
+        const locRuntime = createFakeStrapiV4Runtime({
+          permissions: scalarPermissions,
+          entries: {
+            'api::blog.blog': {
+              101: {
+                id: 101,
+                title: 'Public TR',
+                locale: 'tr',
+                publishedAt: null,
+                visibility: 'public',
+                localizations: [
+                  {
+                    id: 201,
+                    title: 'Public EN',
+                    locale: 'en',
+                    publishedAt: null,
+                    visibility: 'public',
+                  },
+                ],
+              },
+              102: {
+                id: 102,
+                title: 'Public TR, Internal EN',
+                locale: 'tr',
+                publishedAt: null,
+                visibility: 'public',
+                localizations: [
+                  {
+                    id: 202,
+                    title: 'Internal EN',
+                    locale: 'en',
+                    publishedAt: null,
+                    visibility: 'internal',
+                  },
+                ],
+              },
+            },
+          },
+        });
+        const locCtrl = mountController(locRuntime);
+        const locCtx = createFakeKoaContext({
+          targetModelUid: 'api::page.page',
+          sourceLocale: 'tr',
+          targetLocale: 'en',
+          externalRefs: [
+            {
+              kind: 'relation',
+              path: 'selectedBlogs',
+              targetUid: 'api::blog.blog',
+              relationType: 'oneToMany',
+              isLocalizedTarget: true,
+              items: [{ id: 101 }, { id: 102 }],
+            },
+          ],
+        });
+
+        await locCtrl.resolve(locCtx as never);
+
+        expect(locCtx.status).toBe(200);
+        const locBody = locCtx.body as { resolvedRefs: ExternalRef[]; warnings: CopierWarning[] };
+        expect(locBody.resolvedRefs).toEqual([
+          expect.objectContaining({
+            kind: 'relation',
+            path: 'selectedBlogs',
+            items: [{ id: 201, mainField: 'Public EN', publishedAt: null, locale: 'en' }],
+          }),
+        ]);
+        expect(locBody.warnings.map((w) => w.code)).toEqual(['MISSING_LOCALE_TARGET']);
+        expect(JSON.stringify(locCtx.body)).not.toContain('visibility');
       });
     });
   });
