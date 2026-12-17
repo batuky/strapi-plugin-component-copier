@@ -136,8 +136,9 @@ export async function resolveReferences(
     }
     const isLocalizedTarget = isLocalizedInSchema(registry, ref.targetUid);
     const mainFieldName = await resolveMainFieldForPath(ref.path, ref.targetUid);
+    const { mainFieldName: _clientMainFieldName, ...rest } = ref;
     externalRefs.push({
-      ...ref,
+      ...rest,
       isLocalizedTarget,
       ...(mainFieldName ? { mainFieldName } : {}),
     });
