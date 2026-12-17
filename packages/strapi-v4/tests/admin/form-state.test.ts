@@ -91,4 +91,34 @@ describe('formatComponentForV4Form (pure function)', () => {
       },
     ]);
   });
+
+  it('pastes a resolved Relation Target with only identity fields using id as its fallback label', () => {
+    const formatted = formatComponentForV4Form({
+      registry,
+      componentUid: 'sections.hero',
+      slotKind: 'single',
+      data: { heading: 'Counter Hero', featuredBlogs: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredBlogs',
+          targetUid: 'api::counter.counter',
+          relationType: 'manyToOne',
+          isLocalizedTarget: false,
+          items: [{ id: 7 }],
+        },
+      ],
+      currentSlotValue: null,
+    });
+
+    expect(formatted['featuredBlogs']).toEqual([
+      {
+        id: 7,
+        mainField: 7,
+        href: '/content-manager/collection-types/api::counter.counter/7',
+        publicationState: false,
+        __temp_key__: 'a0',
+      },
+    ]);
+  });
 });

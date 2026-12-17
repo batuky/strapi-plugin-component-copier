@@ -112,4 +112,39 @@ describe('formatComponentForV5FormState (pure function)', () => {
     expect(secondConnect['title']).toBe('Release Notes');
     expect(secondConnect['slug']).toBeUndefined();
   });
+
+  it('pastes resolved Relation Targets with only identity fields using documentId then id as fallback labels', () => {
+    const formatted = formatComponentForV5FormState({
+      registry,
+      componentUid: 'sections.hero',
+      slotKind: 'dynamiczone',
+      data: { heading: 'Counter Hero', featuredArticles: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredArticles',
+          targetUid: 'api::counter.counter',
+          relationType: 'oneToMany',
+          isLocalizedTarget: false,
+          items: [{ id: 7, documentId: 'cnt-7' }, { id: 8 }],
+        },
+      ],
+      currentSlotValue: [],
+    });
+
+    expect(formatted['featuredArticles']).toEqual({
+      connect: [
+        expect.objectContaining({
+          id: 7,
+          documentId: 'cnt-7',
+          label: 'cnt-7',
+        }),
+        expect.objectContaining({
+          id: 8,
+          label: '8',
+        }),
+      ],
+      disconnect: [],
+    });
+  });
 });
