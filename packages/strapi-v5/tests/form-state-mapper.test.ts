@@ -202,6 +202,49 @@ describe('formatComponentForV5FormState (pure function)', () => {
     expect(connect[0]).toMatchObject({ id: 21, documentId: 'cat-1', label: 'News' });
   });
 
+  it('works with a browser-shaped registry containing only the Target Entry content type', () => {
+    const browserRegistry = {
+      contentTypes: { 'api::page.page': registry.contentTypes['api::page.page']! },
+      components: registry.components,
+    };
+
+    const formatted = formatComponentForV5FormState({
+      registry: browserRegistry,
+      componentUid: 'sections.showcase',
+      slotKind: 'dynamiczone',
+      data: { title: 'Showcase', featuredArticles: [], categories: [] },
+      resolvedRefs: [
+        {
+          kind: 'relation',
+          path: 'featuredArticles',
+          targetUid: 'api::article.article',
+          relationType: 'oneToMany',
+          isLocalizedTarget: true,
+          mainFieldName: 'title',
+          items: [
+            { id: 1, documentId: 'art-pub', mainField: 'Published', locale: 'en', publishedAt: null, status: 'published' },
+            { id: 2, documentId: 'art-mod', mainField: 'Modified', locale: 'en', publishedAt: null, status: 'modified' },
+          ],
+        },
+        {
+          kind: 'relation',
+          path: 'categories',
+          targetUid: 'api::category.category',
+          relationType: 'manyToMany',
+          isLocalizedTarget: false,
+          mainFieldName: 'name',
+          items: [{ id: 21, documentId: 'cat-1', mainField: 'News' }],
+        },
+      ],
+      currentSlotValue: [],
+    });
+
+    const articles = (formatted['featuredArticles'] as { connect: Record<string, unknown>[] }).connect;
+    const categories = (formatted['categories'] as { connect: Record<string, unknown>[] }).connect;
+    expect(articles.map((c) => c['status'])).toEqual(['published', 'modified']);
+    expect(categories[0]).not.toHaveProperty('status');
+  });
+
   it('keeps pasting older Relation Target items that lack a status field', () => {
     const formatted = formatComponentForV5FormState({
       registry,

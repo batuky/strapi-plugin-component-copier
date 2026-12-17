@@ -3,6 +3,7 @@ import {
   deepClone,
   isPlainObject,
   resolveMainField,
+  type ContentTypeSchema,
   type ExternalMediaRef,
   type ExternalRef,
   type ExternalRelationRef,
@@ -75,12 +76,12 @@ function formatMediaForV5(ref: ExternalMediaRef): unknown {
 
 function resolveV5RelationStatus(
   item: RelationTargetRefItem,
-  hasDraftAndPublish: boolean,
+  targetSchema: ContentTypeSchema | undefined,
 ): RelationTargetStatus | undefined {
   if (item.status !== undefined) {
     return item.status;
   }
-  if (!hasDraftAndPublish) {
+  if (targetSchema?.options?.draftAndPublish === false) {
     return undefined;
   }
   if (typeof item.publishedAt === 'string' && item.publishedAt.length > 0) {
@@ -106,14 +107,13 @@ function formatRelationForV5(
   }
 
   const targetSchema = registry.contentTypes[ref.targetUid];
-  const hasDraftAndPublish = targetSchema?.options?.draftAndPublish === true;
   const mainFieldName = ref.mainFieldName ?? resolveMainField(targetSchema);
   const keys = generateNKeysBetween(null, null, items.length);
   const connect = items.map((item, idx) => {
     const locale = item.locale ?? null;
     const label =
       item.mainField ?? item.documentId ?? (item.id !== undefined ? String(item.id) : '');
-    const status = resolveV5RelationStatus(item, hasDraftAndPublish);
+    const status = resolveV5RelationStatus(item, targetSchema);
     const localeQuery = locale ? `?plugins[i18n][locale]=${encodeURIComponent(locale)}` : '';
     const href = item.documentId
       ? `../collection-types/${ref.targetUid}/${item.documentId}${localeQuery}`
