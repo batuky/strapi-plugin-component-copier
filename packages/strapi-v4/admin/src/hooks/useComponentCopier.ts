@@ -12,12 +12,14 @@ import {
   createBrowserStorageAdapter,
   createClipboardHistoryStore,
   createCopierController,
-  findCompatibleSlots,
   getComponentSlots,
   isPlainObject,
-  reconcileSchemaDrift,
+  previewSchemaDrift,
   shouldFallbackToPasteModal,
   summarizeComponentForPicker,
+  summarizeHistoryCompatibility,
+  type ClipCompatibilityStatus,
+  type ClipCompatibilitySummary,
   type ClipboardItemV1,
   type CopierController,
   type CopierControllerState,
@@ -60,12 +62,7 @@ export interface CopyableSlotBlock {
   };
 }
 
-export type ClipCompatibilityStatus = 'compatible' | 'max_limit' | 'incompatible';
-
-export interface ClipCompatibilitySummary {
-  status: ClipCompatibilityStatus;
-  slots: SlotCompatibilityResult[];
-}
+export type { ClipCompatibilityStatus, ClipCompatibilitySummary };
 
 export interface UseComponentCopierOptions {
   maxHistoryItems?: number;
@@ -513,24 +510,15 @@ export function useComponentCopier(
     return state.history.find((c) => c.clipId === state.selectedClipId) ?? state.history[0] ?? null;
   }, [state.history, state.selectedClipId]);
 
-  const historyCompatibility = useMemo<Record<string, ClipCompatibilitySummary>>(() => {
-    const map: Record<string, ClipCompatibilitySummary> = {};
-    for (const clip of state.history) {
-      const candidateSlots = findCompatibleSlots({
+  const historyCompatibility = useMemo<Record<string, ClipCompatibilitySummary>>(
+    () =>
+      summarizeHistoryCompatibility({
+        history: state.history,
         targetSchema,
-        componentUid: clip.componentUid,
         currentSlotValues: slotValues,
-      });
-      let status: ClipCompatibilityStatus = 'incompatible';
-      if (candidateSlots.some((s) => s.compatible)) {
-        status = 'compatible';
-      } else if (candidateSlots.some((s) => s.blockedReason === 'MAX_LIMIT_REACHED')) {
-        status = 'max_limit';
-      }
-      map[clip.clipId] = { status, slots: candidateSlots };
-    }
-    return map;
-  }, [state.history, targetSchema, slotValues]);
+      }),
+    [state.history, targetSchema, slotValues],
+  );
 
   const crossOriginPreview = useMemo(
     () => getCrossOriginPreviewInfo(selectedClip, currentOrigin),
@@ -544,17 +532,16 @@ export function useComponentCopier(
     return historyCompatibility[selectedClip.clipId]?.slots ?? controller.getCompatibleSlots(selectedClip.clipId);
   }, [controller, selectedClip, historyCompatibility]);
 
-  const selectedClipDrift = useMemo<SchemaDriftResult | null>(() => {
-    if (!selectedClip || !compatibleSlots.some((s) => s.compatible)) {
-      return null;
-    }
-    return reconcileSchemaDrift({
-      registry,
-      componentUid: selectedClip.componentUid,
-      data: selectedClip.data,
-      externalRefs: selectedClip.externalRefs,
-    });
-  }, [selectedClip, compatibleSlots, registry]);
+  const selectedClipDrift = useMemo<SchemaDriftResult | null>(
+    () =>
+      previewSchemaDrift({
+        clip: selectedClip,
+        registry,
+        compatibleSlots,
+        selectedTargetSlot: state.selectedTargetSlot,
+      }),
+    [selectedClip, registry, compatibleSlots, state.selectedTargetSlot],
+  );
 
   const activeWarnings = useMemo(
     () => (warningsDismissed ? [] : state.lastWarnings),

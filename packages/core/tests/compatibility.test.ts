@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   checkSlotCompatibility,
   findCompatibleSlots,
+  previewSchemaDrift,
   reconcileSchemaDrift,
+  summarizeHistoryCompatibility,
+  type ClipboardItemV1,
   type ExternalRef,
   type SchemaRegistry,
 } from '../src/index';
@@ -353,5 +356,132 @@ describe('Compatibility, repeatable max guard & Schema Drift engine', () => {
       );
       expect(matchingWarnings).toHaveLength(1);
     }
+  });
+
+  it('summarizes Clipboard History compatibility across compatible, max_limit, and incompatible items', () => {
+    const registry = createPageSchemaRegistry();
+    const pageSchema = registry.contentTypes['api::page.page']!;
+
+    const history: Pick<ClipboardItemV1, 'clipId' | 'componentUid'>[] = [
+      { clipId: 'clip-hero', componentUid: 'sections.hero' },
+      { clipId: 'clip-highlight', componentUid: 'elements.highlight' },
+      { clipId: 'clip-unknown', componentUid: 'sections.removed' },
+    ];
+
+    const summary = summarizeHistoryCompatibility({
+      history,
+      targetSchema: pageSchema,
+      currentSlotValues: {
+        contentSections: [],
+        highlights: [{ label: '1' }, { label: '2' }, { label: '3' }], // at max: 3
+      },
+    });
+
+    expect(summary['clip-hero']?.status).toBe('compatible');
+    expect(summary['clip-hero']?.slots.some((s) => s.slotName === 'contentSections' && s.compatible)).toBe(true);
+
+    expect(summary['clip-highlight']?.status).toBe('max_limit');
+    expect(summary['clip-highlight']?.slots[0]?.blockedReason).toBe('MAX_LIMIT_REACHED');
+
+    expect(summary['clip-unknown']?.status).toBe('incompatible');
+    expect(summary['clip-unknown']?.slots).toEqual([]);
+  });
+
+  it('previews Schema Drift only when an active compatible Component Slot is resolved and fields would be skipped', () => {
+    const registry = createPageSchemaRegistry();
+    const landingSchema = registry.contentTypes['api::landing.landing']!;
+
+    const driftedClip: Pick<ClipboardItemV1, 'componentUid' | 'data' | 'externalRefs'> = {
+      componentUid: 'sections.hero',
+      data: {
+        heading: 'Valid Heading',
+        removedField: 'gone',
+        priority: 'not-an-integer',
+      },
+      externalRefs: [],
+    };
+
+    const cleanClip: Pick<ClipboardItemV1, 'componentUid' | 'data' | 'externalRefs'> = {
+      componentUid: 'sections.hero',
+      data: {
+        heading: 'Clean Heading',
+        priority: 5,
+      },
+      externalRefs: [],
+    };
+
+    // Two compatible slots on api::landing.landing (topBanner and bodySections)
+    const twoSlots = findCompatibleSlots({
+      targetSchema: landingSchema,
+      componentUid: 'sections.hero',
+      currentSlotValues: { topBanner: [], bodySections: [] },
+    });
+
+    // Neither slot selected yet -> no preview
+    expect(
+      previewSchemaDrift({
+        clip: driftedClip,
+        registry,
+        compatibleSlots: twoSlots,
+        selectedTargetSlot: null,
+      }),
+    ).toBeNull();
+
+    // Selecting a compatible slot -> returns skipped fields
+    const preview = previewSchemaDrift({
+      clip: driftedClip,
+      registry,
+      compatibleSlots: twoSlots,
+      selectedTargetSlot: 'bodySections',
+    });
+    expect(preview).not.toBeNull();
+    expect(preview?.skippedFields).toEqual(['removedField', 'priority']);
+
+    // Selecting a blocked slot -> no preview
+    const oneBlockedOneOpen = findCompatibleSlots({
+      targetSchema: landingSchema,
+      componentUid: 'sections.hero',
+      currentSlotValues: {
+        topBanner: [{ __component: 'sections.hero' }, { __component: 'sections.hero' }], // at max: 2
+        bodySections: [],
+      },
+    });
+    expect(
+      previewSchemaDrift({
+        clip: driftedClip,
+        registry,
+        compatibleSlots: oneBlockedOneOpen,
+        selectedTargetSlot: 'topBanner',
+      }),
+    ).toBeNull();
+
+    // Single usable slot with null selectedTargetSlot -> auto-resolves active slot and previews drift
+    const autoPreview = previewSchemaDrift({
+      clip: driftedClip,
+      registry,
+      compatibleSlots: oneBlockedOneOpen,
+      selectedTargetSlot: null,
+    });
+    expect(autoPreview?.skippedFields).toEqual(['removedField', 'priority']);
+
+    // Clean clip with no drifted fields -> null
+    expect(
+      previewSchemaDrift({
+        clip: cleanClip,
+        registry,
+        compatibleSlots: twoSlots,
+        selectedTargetSlot: 'bodySections',
+      }),
+    ).toBeNull();
+
+    // Null clip -> null
+    expect(
+      previewSchemaDrift({
+        clip: null,
+        registry,
+        compatibleSlots: twoSlots,
+        selectedTargetSlot: 'bodySections',
+      }),
+    ).toBeNull();
   });
 });

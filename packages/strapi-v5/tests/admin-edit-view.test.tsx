@@ -1338,4 +1338,208 @@ describe('Strapi v5 admin Edit View — registration & Variant A side panel (Sea
     expect(screen.getByRole('button', { name: /Paste Latest/i })).toBeDisabled();
     viewSingleExisting.unmount();
   });
+
+  it('shows compatibility badges for every Clipboard History item and a non-blocking pre-paste Schema Drift notice that updates on clip and slot selection', async () => {
+    const user = userEvent.setup();
+
+    const driftedHero = makeClip({
+      clipId: 'clip-drifted-hero',
+      componentUid: 'sections.hero',
+      previewLabel: 'Drifted Hero',
+      data: {
+        title: 'Drifted Hero',
+        removedField: 'gone',
+        enabled: 'not-a-boolean',
+      },
+    });
+    const cleanHero = makeClip({
+      clipId: 'clip-clean-hero',
+      componentUid: 'sections.hero',
+      previewLabel: 'Clean Hero',
+      data: {
+        title: 'Clean Hero',
+        enabled: true,
+      },
+    });
+    const driftedHighlight = makeClip({
+      clipId: 'clip-drifted-highlight',
+      componentUid: 'elements.highlight',
+      sourceSlot: 'highlights',
+      sourceSlotKind: 'repeatable',
+      previewLabel: 'Drifted Highlight',
+      data: {
+        title: 'Drifted Highlight',
+        legacyBadge: 'removed',
+        order: 'first',
+      },
+    });
+    const incompatibleClip = makeClip({
+      clipId: 'clip-incompatible',
+      componentUid: 'sections.nonexistent',
+      previewLabel: 'Unknown Block',
+      data: { title: 'Unknown Block' },
+    });
+
+    seedHistory([driftedHero, cleanHero, driftedHighlight, incompatibleClip]);
+    setupEditViewState({
+      activeTab: 'draft',
+      values: {
+        title: 'Landing Page',
+        locale: 'en',
+        highlights: [],
+        secondaryHighlights: [],
+        sections: [],
+      },
+    });
+
+    const view = renderPanel({ locale: 'en', activeTab: 'draft', documentId: 'page-doc-1' });
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Every Clipboard History item displays its compatibility badge
+    const driftedHeroRow = within(dialog).getByRole('button', { name: /Drifted Hero/i });
+    const cleanHeroRow = within(dialog).getByRole('button', { name: /Clean Hero/i });
+    const driftedHighlightRow = within(dialog).getByRole('button', { name: /Drifted Highlight/i });
+    const incompatibleRow = within(dialog).getByRole('button', { name: /Unknown Block/i });
+
+    expect(within(driftedHeroRow).getByText('Compatible')).toBeInTheDocument();
+    expect(within(cleanHeroRow).getByText('Compatible')).toBeInTheDocument();
+    expect(within(driftedHighlightRow).getByText('Compatible')).toBeInTheDocument();
+    expect(within(incompatibleRow).getByText('Incompatible')).toBeInTheDocument();
+
+    // Selected drifted Hero (single compatible slot auto-selected) shows non-blocking Schema Drift notice before paste
+    expect(within(dialog).getByText(/Schema Drift detected/i)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/2 incompatible fields will be skipped: removedField, enabled/i),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Paste into Form/i })).toBeEnabled();
+
+    // Switching to Clean Hero removes the Schema Drift notice
+    await user.click(cleanHeroRow);
+    expect(within(dialog).queryByText(/Schema Drift detected/i)).not.toBeInTheDocument();
+
+    // Switching to Incompatible clip keeps the Schema Drift notice absent
+    await user.click(incompatibleRow);
+    expect(within(dialog).queryByText(/Schema Drift detected/i)).not.toBeInTheDocument();
+
+    // Switching to Drifted Highlight (two compatible slots, none selected yet): notice absent until slot is chosen
+    await user.click(driftedHighlightRow);
+    expect(within(dialog).queryByText(/Schema Drift detected/i)).not.toBeInTheDocument();
+
+    // Selecting a target Component Slot updates the notice with the highlight's skipped fields
+    const slotTrigger = within(dialog).getByRole('combobox', { name: /Target Component Slot/i });
+    await user.click(slotTrigger);
+    await user.click(await screen.findByRole('option', { name: /secondaryHighlights/i }));
+    expect(within(dialog).getByText(/Schema Drift detected/i)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/2 incompatible fields will be skipped: legacyBadge, order/i),
+    ).toBeInTheDocument();
+    view.unmount();
+
+    // Max limit reached badge when the only matching slot is full
+    const singleHighlightSlotCT = {
+      ...V5_CONTENT_TYPES['api::page.page']!,
+      attributes: {
+        title: { type: 'string', required: true },
+        highlights: {
+          type: 'component',
+          component: 'elements.highlight',
+          repeatable: true,
+          max: 2,
+        },
+      },
+    };
+    seedHistory([driftedHighlight]);
+    setupEditViewState({
+      activeTab: 'draft',
+      contentType: singleHighlightSlotCT as unknown as Record<string, unknown>,
+      values: {
+        title: 'Full Page',
+        locale: 'en',
+        highlights: [{ title: 'One' }, { title: 'Two' }],
+      },
+    });
+    const maxView = renderPanel({ locale: 'en', activeTab: 'draft', documentId: 'page-doc-2' });
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const maxDialog = await screen.findByRole('dialog');
+    const maxRow = within(maxDialog).getByRole('button', { name: /Drifted Highlight/i });
+    expect(within(maxRow).getByText('Max limit reached')).toBeInTheDocument();
+    expect(within(maxDialog).queryByText(/Schema Drift detected/i)).not.toBeInTheDocument();
+    maxView.unmount();
+  });
+
+  it('keeps compatibility badges and Schema Drift notice visible on read-only forms and renders Turkish translations', async () => {
+    const user = userEvent.setup();
+
+    const driftedHero = makeClip({
+      clipId: 'clip-ro-drifted',
+      componentUid: 'sections.hero',
+      previewLabel: 'ReadOnly Drifted Hero',
+      data: {
+        title: 'ReadOnly Drifted Hero',
+        removedField: 'gone',
+        enabled: 42,
+      },
+    });
+    const incompatibleClip = makeClip({
+      clipId: 'clip-ro-incompat',
+      componentUid: 'sections.nonexistent',
+      previewLabel: 'ReadOnly Unknown',
+      data: { title: 'ReadOnly Unknown' },
+    });
+
+    seedHistory([driftedHero, incompatibleClip]);
+    setupEditViewState({
+      activeTab: 'published',
+      disabled: true,
+      values: { title: 'Published Page', locale: 'en', sections: [] },
+    });
+
+    // 1. Read-only Published tab: Paste is disabled, badges & Schema Drift notice stay visible
+    const roView = renderPanel({ locale: 'en', activeTab: 'published', documentId: 'page-doc-1' });
+    await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
+    const roDialog = await screen.findByRole('dialog');
+
+    expect(
+      within(within(roDialog).getByRole('button', { name: /ReadOnly Drifted Hero/i })).getByText(
+        'Compatible',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(within(roDialog).getByRole('button', { name: /ReadOnly Unknown/i })).getByText(
+        'Incompatible',
+      ),
+    ).toBeInTheDocument();
+    expect(within(roDialog).getByText(/Schema Drift detected/i)).toBeInTheDocument();
+    expect(
+      within(roDialog).getByText(/2 incompatible fields will be skipped: removedField, enabled/i),
+    ).toBeInTheDocument();
+    expect(within(roDialog).getByRole('button', { name: /Paste into Form/i })).toBeDisabled();
+    roView.unmount();
+
+    // 2. Turkish translations for badges and Schema Drift notice
+    setupEditViewState({
+      activeTab: 'draft',
+      values: { title: 'Türkçe Sayfa', locale: 'tr', sections: [] },
+    });
+    const trView = renderPanel({ locale: 'tr', activeTab: 'draft', documentId: 'page-doc-1' });
+    await user.click(screen.getByRole('button', { name: /Yapıştır \/ Pano/i }));
+    const trDialog = await screen.findByRole('dialog');
+
+    expect(
+      within(within(trDialog).getByRole('button', { name: /ReadOnly Drifted Hero/i })).getByText(
+        'Uyumlu',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(within(trDialog).getByRole('button', { name: /ReadOnly Unknown/i })).getByText(
+        'Uyumsuz',
+      ),
+    ).toBeInTheDocument();
+    expect(within(trDialog).getByText(/Şema Farkı \(Schema Drift\) algılandı/i)).toBeInTheDocument();
+    expect(
+      within(trDialog).getByText(/2 uyumsuz alan atlanacak: removedField, enabled/i),
+    ).toBeInTheDocument();
+    trView.unmount();
+  });
 });

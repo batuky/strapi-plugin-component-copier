@@ -7,7 +7,10 @@ import {
   DEFAULT_MAX_HISTORY_ITEMS,
   getComponentSlots,
   isSameOrigin,
+  previewSchemaDrift,
   shouldFallbackToPasteModal,
+  summarizeHistoryCompatibility,
+  type ClipCompatibilitySummary,
   type ClipboardItemV1,
   type CopierController,
   type CopierControllerState,
@@ -19,6 +22,7 @@ import {
   type PasteOverrides,
   type PastePlacement,
   type PreparedPastePayload,
+  type SchemaDriftResult,
   type SlotCompatibilityResult,
   type SlotKind,
   type StorageAdapter,
@@ -393,12 +397,44 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     return state.history.find((c) => c.clipId === state.selectedClipId) ?? state.history[0] ?? null;
   }, [state.history, state.selectedClipId]);
 
+  const historyCompatibility: Record<string, ClipCompatibilitySummary> = React.useMemo(
+    () =>
+      summarizeHistoryCompatibility({
+        history: state.history,
+        targetSchema: schemaData.targetSchema,
+        currentSlotValues: readCurrentSlotValues(),
+      }),
+    [
+      state.history,
+      schemaData.targetSchema,
+      readCurrentSlotValues,
+      state.modal,
+      state.selectedTargetSlot,
+      state.lastPasteSummary,
+      modified,
+    ],
+  );
+
   const compatibleSlots: SlotCompatibilityResult[] = React.useMemo(() => {
     if (!selectedClip) {
       return [];
     }
-    return controller.getCompatibleSlots(selectedClip.clipId);
-  }, [controller, selectedClip, state.modal, state.selectedTargetSlot, state.lastPasteSummary]);
+    return (
+      historyCompatibility[selectedClip.clipId]?.slots ??
+      controller.getCompatibleSlots(selectedClip.clipId)
+    );
+  }, [controller, selectedClip, historyCompatibility]);
+
+  const selectedClipDrift: SchemaDriftResult | null = React.useMemo(
+    () =>
+      previewSchemaDrift({
+        clip: selectedClip,
+        registry: schemaData.registry,
+        compatibleSlots,
+        selectedTargetSlot: state.selectedTargetSlot,
+      }),
+    [selectedClip, schemaData.registry, compatibleSlots, state.selectedTargetSlot],
+  );
 
   const selectedSlotCompatibility: SlotCompatibilityResult | null = React.useMemo(() => {
     if (!state.selectedTargetSlot) {
@@ -611,6 +647,8 @@ export function useComponentCopier(options: UseComponentCopierOptions) {
     pasteDisabledMessage,
     sourceSlots,
     selectedClip,
+    selectedClipDrift,
+    historyCompatibility,
     compatibleSlots,
     selectedSlotCompatibility,
     targetSlotItems,
