@@ -208,6 +208,31 @@ export function createV4SchemaFixtures(): SchemaRegistry {
   };
 }
 
+function requestsCreatedBy(populate: unknown): boolean {
+  if (populate === '*' || populate === 'createdBy') {
+    return true;
+  }
+  if (Array.isArray(populate)) {
+    return populate.some((item) => item === '*' || item === 'createdBy');
+  }
+  if (typeof populate === 'object' && populate !== null) {
+    const val = (populate as Record<string, unknown>)['createdBy'];
+    return val !== undefined && val !== false && val !== null;
+  }
+  return false;
+}
+
+function projectEntryForPopulate(
+  raw: Record<string, unknown>,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const clone = structuredClone(raw);
+  if ('createdBy' in clone && !requestsCreatedBy(params['populate'])) {
+    delete clone['createdBy'];
+  }
+  return clone;
+}
+
 export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = {}) {
   const schema = createV4SchemaFixtures();
   const findOneCalls: FakeFindOneCall[] = [];
@@ -318,8 +343,9 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
           return null;
         }
         // ORM populate semantics (e.g. Dynamic Zone filtering by `on`) are modelled once, by
-        // core's fake copy port; this fake only records the call shape.
-        return structuredClone(raw);
+        // core's fake copy port; this fake only records the call shape and omits `createdBy`
+        // unless it was requested in `populate` (matching real Strapi v4).
+        return projectEntryForPopulate(raw, params);
       },
       async findMany(uid: string, params: Record<string, unknown> = {}) {
         findManyCalls.push({ uid, params });
@@ -360,7 +386,8 @@ export function createFakeStrapiV4Runtime(options: FakeStrapiV4RuntimeOptions = 
         if (!modelEntries) {
           return null;
         }
-        return Object.values(modelEntries)[0] ?? null;
+        const first = Object.values(modelEntries)[0];
+        return first ? projectEntryForPopulate(first, params) : null;
       },
     },
     plugin(name: string) {
