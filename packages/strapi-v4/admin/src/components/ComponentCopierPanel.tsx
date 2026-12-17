@@ -110,7 +110,7 @@ export const ComponentCopierPanel: React.FC = () => {
             fullWidth
             startIcon={<Download />}
             loading={copier.state.busy === 'resolving' || copier.state.busy === 'pasting'}
-            disabled={copier.state.busy !== 'idle'}
+            disabled={copier.state.busy !== 'idle' || !copier.pasteAvailability.canPaste}
             onClick={() => void copier.pasteLatest()}
           >
             {formatMessage({
@@ -118,6 +118,12 @@ export const ComponentCopierPanel: React.FC = () => {
               defaultMessage: enMessages['panel.pasteLatestButton'],
             })}
           </Button>
+        )}
+
+        {!copier.pasteAvailability.canPaste && copier.pasteDisabledMessage && (
+          <Typography variant="pi" textColor="neutral600" role="status">
+            {copier.pasteDisabledMessage}
+          </Typography>
         )}
 
         <Button
@@ -169,6 +175,7 @@ export const ComponentCopierPanel: React.FC = () => {
           targetSlotItems={copier.targetSlotItems}
           placement={copier.state.placement}
           confirmOverwrite={copier.state.confirmOverwrite}
+          canPasteForm={copier.pasteAvailability.canPaste}
           isBusy={copier.state.busy === 'resolving' || copier.state.busy === 'pasting'}
           lastError={copier.state.lastError}
           onSelectClip={copier.selectClip}

@@ -30,6 +30,7 @@ export function PasteModal({ copier }: PasteModalProps) {
   const { formatMessage } = useIntl();
   const {
     state,
+    pasteAvailability,
     selectedClip,
     compatibleSlots,
     selectedSlotCompatibility,
@@ -83,6 +84,7 @@ export function PasteModal({ copier }: PasteModalProps) {
   const usableSlots = compatibleSlots.filter((s) => s.compatible);
   const firstBlockedSlot = compatibleSlots.find((s) => !s.compatible);
   const canPasteSelected =
+    pasteAvailability.canPaste &&
     Boolean(selectedClip) &&
     Boolean(selectedSlotCompatibility?.compatible) &&
     (!selectedSlotCompatibility?.requiresOverwriteConfirmation || state.confirmOverwrite) &&

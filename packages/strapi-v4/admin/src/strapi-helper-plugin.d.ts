@@ -34,6 +34,9 @@ declare module '@strapi/helper-plugin' {
     slug: string;
     isCreatingEntry: boolean;
     isSingleType: boolean;
+    createActionAllowedFields?: string[];
+    readActionAllowedFields?: string[];
+    updateActionAllowedFields?: string[];
     hasDraftAndPublish?: boolean;
     status?: string;
     onChange: (

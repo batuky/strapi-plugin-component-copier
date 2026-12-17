@@ -6,6 +6,7 @@
   "panel.pasteLatestButton": "Paste Latest",
   "panel.pasteButton": "Paste / Clipboard…",
   "panel.copyDisabledTooltip": "Save this entry before copying components from it.",
+  "panel.pasteDisabledNoPermission": "Paste is unavailable because you do not have permission to edit this Target Entry.",
   "panel.dirtyHint": "Unsaved edits detected — Copy reads the last persisted database version.",
   "panel.pasteWarningsTitle": "Pasted with {count, plural, one {# warning} other {# warnings}}",
   "panel.dismissWarnings": "Dismiss warnings",

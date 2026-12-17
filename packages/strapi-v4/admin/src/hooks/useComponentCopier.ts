@@ -70,12 +70,25 @@ export interface UseComponentCopierOptions {
   maxHistoryItems?: number;
 }
 
+export type PasteDisabledReason = 'NO_PERMISSION';
+
+export interface PasteAvailability {
+  canPaste: boolean;
+  disabledReason: PasteDisabledReason | null;
+}
+
+export type AdminPasteOutcome =
+  | PasteOutcome
+  | { ok: false; reason: 'READ_ONLY_FORM'; error: string };
+
 export interface UseComponentCopierResult {
   state: CopierControllerState;
   maxHistoryItems: number;
   isCreatingEntry: boolean;
   isDirty: boolean;
   copyAvailability: ReturnType<CopierController['getCopyAvailability']>;
+  pasteAvailability: PasteAvailability;
+  pasteDisabledMessage: string | null;
   copyableBlocks: CopyableSlotBlock[];
   filteredCopyableBlocks: CopyableSlotBlock[];
   dynamicZoneBlocks: CopyableSlotBlock[];
@@ -102,8 +115,8 @@ export interface UseComponentCopierResult {
     slotKind?: SlotKind,
     componentUid?: string,
   ) => Promise<CopyActionResult>;
-  pasteSelected: (overrides?: PasteOverrides) => Promise<PasteOutcome>;
-  pasteLatest: () => Promise<PasteOutcome>;
+  pasteSelected: (overrides?: PasteOverrides) => Promise<AdminPasteOutcome>;
+  pasteLatest: () => Promise<AdminPasteOutcome>;
   importClipJson: (json: string) => ImportClipboardJsonResult;
   exportClipJson: (clipId: string) => string | null;
   deleteClip: (clipId: string) => void;
@@ -123,6 +136,8 @@ export function useComponentCopier(
     allLayoutData,
     slug,
     isCreatingEntry,
+    createActionAllowedFields,
+    updateActionAllowedFields,
     onChange,
   } = useCMEditViewDataManager();
   const { get, post } = useFetchClient();
@@ -163,6 +178,29 @@ export function useComponentCopier(
   const entryId = modifiedData?.['id'] as string | number | undefined;
   const modelUid = layout?.uid ?? slug;
 
+  const activeAllowedFields = isCreatingEntry
+    ? createActionAllowedFields
+    : updateActionAllowedFields;
+  const canPasteForm = !(Array.isArray(activeAllowedFields) && activeAllowedFields.length === 0);
+
+  const pasteAvailability = useMemo<PasteAvailability>(
+    () =>
+      canPasteForm
+        ? { canPaste: true, disabledReason: null }
+        : { canPaste: false, disabledReason: 'NO_PERMISSION' },
+    [canPasteForm],
+  );
+
+  const pasteDisabledMessage = useMemo(() => {
+    if (pasteAvailability.disabledReason === 'NO_PERMISSION') {
+      return formatMessage({
+        id: getTrad('panel.pasteDisabledNoPermission'),
+        defaultMessage: enMessages['panel.pasteDisabledNoPermission'],
+      });
+    }
+    return null;
+  }, [formatMessage, pasteAvailability.disabledReason]);
+
   const latestRef = useRef({
     modelUid,
     entryId,
@@ -170,6 +208,8 @@ export function useComponentCopier(
     registry,
     isCreatingEntry,
     isDirty,
+    canPasteForm,
+    pasteDisabledMessage,
     currentLocale,
     slotValues,
     initialSlotValues,
@@ -185,6 +225,8 @@ export function useComponentCopier(
     registry,
     isCreatingEntry,
     isDirty,
+    canPasteForm,
+    pasteDisabledMessage,
     currentLocale,
     slotValues,
     initialSlotValues,
@@ -270,6 +312,9 @@ export function useComponentCopier(
         }),
       onInjectPaste: (payload) => {
         const cur = latestRef.current;
+        if (!cur.canPasteForm) {
+          return;
+        }
         cur.onChange({
           target: {
             name: payload.slotName,
@@ -586,7 +631,7 @@ export function useComponentCopier(
   );
 
   const handlePasteResult = useCallback(
-    (outcome: PasteOutcome, clipLabel?: string): PasteOutcome => {
+    (outcome: AdminPasteOutcome, clipLabel?: string): AdminPasteOutcome => {
       if (outcome.ok) {
         const warnings = outcome.payload.warnings;
         if (warnings.length > 0) {
@@ -669,14 +714,34 @@ export function useComponentCopier(
   );
 
   const pasteSelected = useCallback(
-    async (overrides?: PasteOverrides): Promise<PasteOutcome> => {
+    async (overrides?: PasteOverrides): Promise<AdminPasteOutcome> => {
+      if (!latestRef.current.canPasteForm) {
+        const blocked: AdminPasteOutcome = {
+          ok: false,
+          reason: 'READ_ONLY_FORM',
+          error:
+            latestRef.current.pasteDisabledMessage ??
+            enMessages['panel.pasteDisabledNoPermission'],
+        };
+        return handlePasteResult(blocked, selectedClip?.previewLabel);
+      }
       const outcome = await controller.paste(overrides);
       return handlePasteResult(outcome, selectedClip?.previewLabel);
     },
     [controller, handlePasteResult, selectedClip],
   );
 
-  const pasteLatest = useCallback(async (): Promise<PasteOutcome> => {
+  const pasteLatest = useCallback(async (): Promise<AdminPasteOutcome> => {
+    if (!latestRef.current.canPasteForm) {
+      const blocked: AdminPasteOutcome = {
+        ok: false,
+        reason: 'READ_ONLY_FORM',
+        error:
+          latestRef.current.pasteDisabledMessage ??
+          enMessages['panel.pasteDisabledNoPermission'],
+      };
+      return handlePasteResult(blocked, controller.getState().history[0]?.previewLabel);
+    }
     ensureConfigLoaded();
     const outcome = await controller.pasteLatest();
     const latest = controller.getState().history[0];
@@ -734,6 +799,8 @@ export function useComponentCopier(
     isCreatingEntry,
     isDirty,
     copyAvailability,
+    pasteAvailability,
+    pasteDisabledMessage,
     copyableBlocks,
     filteredCopyableBlocks,
     dynamicZoneBlocks,

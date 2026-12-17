@@ -60,6 +60,10 @@ vi.mock('@strapi/strapi/admin', () => ({
     return selector(currentFormState);
   },
   unstable_useContentManagerContext: () => currentCMContext,
+  useDocumentRBAC: (
+    _consumerName: string,
+    selector: (state: { canCreate: boolean; canUpdate: boolean }) => unknown,
+  ) => selector({ canCreate: true, canUpdate: true }),
   useFetchClient: () => ({
     post: mockPost,
     get: vi.fn(),
@@ -645,7 +649,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       },
     });
 
-    renderPanel({ activeTab: 'published', documentId: 'page-tr-1', document: { locale: 'tr' } });
+    renderPanel({ activeTab: 'draft', documentId: 'page-tr-1', document: { locale: 'tr' } });
 
     await user.click(screen.getByRole('button', { name: /Paste \/ Clipboard/i }));
 
@@ -663,7 +667,7 @@ describe('Strapi v5 admin Edit View — External References, Locale Resolution &
       componentUid: 'sections.showcase',
       sourceLocale: 'en',
       targetLocale: 'tr',
-      targetStatus: 'published',
+      targetStatus: 'draft',
       externalRefs: clip.externalRefs,
     });
 
